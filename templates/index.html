@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Music Sync Dashboard</title>
+    <style>
+        body { font-family: sans-serif; background: #121212; color: #fff; padding: 20px; }
+        table { width: 100%; border-collapse: collapse; margin-top: 20px; }
+        th, td { padding: 10px; border-bottom: 1px solid #333; text-align: left; }
+        .btn { padding: 5px 10px; background: #1db954; color: black; border: none; cursor: pointer; border-radius: 3px; font-weight: bold;}
+        .btn:hover { background: #1ed760; }
+        .tag-status { padding: 2px 5px; border-radius: 3px; font-size: 0.8em; margin-right: 5px; }
+        .status-yes { background: #1db954; color: black; }
+        .status-no { background: #b91d1d; color: white; }
+    </style>
+</head>
+<body>
+    <h1>Music Sync Control Plane</h1>
+    <h2>Library</h2>
+    <table>
+        <tr>
+            <th>File</th>
+            <th>Art</th>
+            <th>Synced LRC</th>
+            <th>Plain LRC</th>
+            <th>Actions</th>
+        </tr>
+        {% for f in files %}
+        <tr>
+            <td>{{ f.name }}</td>
+            <td>
+                {% if f.status.has_art %}
+                <span class="tag-status status-yes">Yes</span>
+                {% else %}
+                <span class="tag-status status-no">No</span>
+                {% endif %}
+            </td>
+            <td>
+                {% if f.status.has_synced_lyrics %}
+                <span class="tag-status status-yes">Yes</span>
+                {% else %}
+                <span class="tag-status status-no">No</span>
+                {% endif %}
+            </td>
+            <td>
+                {% if f.status.has_unsynced_lyrics %}
+                <span class="tag-status status-yes">Yes</span>
+                {% else %}
+                <span class="tag-status status-no">No</span>
+                {% endif %}
+            </td>
+            <td>
+                <button class="btn" onclick="tagFile('{{ f.rel_path }}')">Run Tagger</button>
+                <a href="/edit?path={{ f.rel_path | urlencode }}" class="btn" style="text-decoration:none; background:#2a2a2a; color:#fff; border:1px solid #444; margin-left:5px;">Edit</a>
+            </td>
+        </tr>
+        {% endfor %}
+    </table>
+
+    <script>
+        function tagFile(path) {
+            fetch('/tag', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ path: path })
+            }).then(res => res.json()).then(data => {
+                if(data.success) {
+                    alert('Tagging successful!');
+                    window.location.reload();
+                } else {
+                    alert('Error: ' + data.error);
+                }
+            });
+        }
+    </script>
+</body>
+</html>

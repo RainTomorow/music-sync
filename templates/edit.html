@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Edit Tags</title>
+    <style>
+        body { font-family: sans-serif; background: #121212; color: #fff; padding: 20px; max-width: 800px; margin: 0 auto; }
+        .form-group { margin-bottom: 15px; }
+        label { display: block; margin-bottom: 5px; font-weight: bold; }
+        input[type="text"], textarea { width: 100%; padding: 10px; background: #2a2a2a; border: 1px solid #444; color: #fff; border-radius: 4px; box-sizing: border-box; }
+        textarea { height: 300px; font-family: monospace; }
+        .btn { padding: 10px 20px; background: #1db954; color: black; border: none; cursor: pointer; border-radius: 3px; font-weight: bold; font-size: 16px; }
+        .btn:hover { background: #1ed760; }
+        .btn-secondary { background: #2a2a2a; color: white; border: 1px solid #444; margin-right: 10px; text-decoration: none;}
+        .btn-secondary:hover { background: #3a3a3a; }
+        .header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 20px; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>Edit Tags</h1>
+        <a href="/" class="btn btn-secondary">Back to Library</a>
+    </div>
+    
+    <h3 style="color:#aaa;">{{ path }}</h3>
+
+    <div id="loading">Loading...</div>
+
+    <form id="editForm" style="display:none;" onsubmit="saveTags(event)">
+        <div class="form-group">
+            <label>Title</label>
+            <input type="text" id="title" name="title">
+        </div>
+        <div class="form-group">
+            <label>Artist</label>
+            <input type="text" id="artist" name="artist">
+        </div>
+        <div class="form-group">
+            <label>Album</label>
+            <input type="text" id="album" name="album">
+        </div>
+        <div class="form-group">
+            <label>Lyrics</label>
+            <textarea id="lyrics" name="lyrics"></textarea>
+        </div>
+        <button type="submit" class="btn">Save Tags</button>
+    </form>
+
+    <script>
+        const path = "{{ path }}";
+        
+        // Load tags
+        fetch('/api/tags?path=' + encodeURIComponent(path))
+            .then(res => res.json())
+            .then(data => {
+                document.getElementById('loading').style.display = 'none';
+                if(data.error) {
+                    alert("Error loading tags: " + data.error);
+                    return;
+                }
+                document.getElementById('editForm').style.display = 'block';
+                document.getElementById('title').value = data.title || '';
+                document.getElementById('artist').value = data.artist || '';
+                document.getElementById('album').value = data.album || '';
+                document.getElementById('lyrics').value = data.lyrics || '';
+            });
+
+        function saveTags(e) {
+            e.preventDefault();
+            const data = {
+                path: path,
+                title: document.getElementById('title').value,
+                artist: document.getElementById('artist').value,
+                album: document.getElementById('album').value,
+                lyrics: document.getElementById('lyrics').value
+            };
+            
+            fetch('/api/tags', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(data)
+            }).then(res => res.json()).then(resData => {
+                if(resData.success) {
+                    alert('Tags saved successfully!');
+                    window.location.href = '/';
+                } else {
+                    alert('Error: ' + resData.error);
+                }
+            });
+        }
+    </script>
+</body>
+</html>
