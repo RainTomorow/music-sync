@@ -234,6 +234,9 @@ TAG_LOCK = _threading.Lock()
 TAG_SEQ = 0
 MAX_TAG_LOG_LINES = 800
 MAX_TAG_JOBS = 100
+# Finished jobs (done/error/cancelled) auto-expire after 48h. Running/queued
+# jobs never expire. In-memory only — a Flask restart still clears all.
+JOB_TTL_SECONDS = 48 * 3600
 FINISHED_TAG_STATES = ("done", "error", "cancelled")
 # beets -v spams hundreds of internal lines per pass; drop them from the web
 # log so the cap keeps real progress (passes, matches, fallbacks).
@@ -258,6 +261,17 @@ def _tag_job_append(job: dict, line: str):
     lines.append(line)
     if len(lines) > MAX_TAG_LOG_LINES:
         del lines[:len(lines) - MAX_TAG_LOG_LINES]
+
+
+def _prune_old_jobs_locked(now=None):
+    """Drop finished jobs older than JOB_TTL_SECONDS. Call with lock held."""
+    now = now if now is not None else _time.time()
+    expired = [jid for jid, job in TAG_JOBS.items()
+               if job.get("state") in FINISHED_TAG_STATES
+               and job.get("ended") and now - job["ended"] > JOB_TTL_SECONDS]
+    for jid in expired:
+        TAG_JOBS.pop(jid, None)
+    return len(expired)
 
 
 def _ensure_worker_locked():
@@ -415,6 +429,7 @@ def _start_tag_job():
     if resolved is None:
         return jsonify({"error": "File not found"}), 404
     with TAG_LOCK:
+        _prune_old_jobs_locked()
         # Drop oldest finished jobs so the dict can't grow forever.
         # Queued/running jobs are never evicted.
         while len(TAG_JOBS) >= MAX_TAG_JOBS:
@@ -473,15 +488,24 @@ def api_tag_status():
 @app.route("/api/tag/jobs", methods=["GET"])
 def api_tag_jobs():
     # Lightweight queue overview for the floating panel (no full logs).
+    # Every poll also prunes 48h-expired finished jobs.
     with TAG_LOCK:
+        _prune_old_jobs_locked()
         jobs = sorted(TAG_JOBS.values(), key=lambda j: j["seq"])
-        items = [{
-            "job_id": j["id"], "rel_path": j["rel_path"], "state": j["state"],
-            "returncode": j["returncode"],
-            "done": j["state"] in FINISHED_TAG_STATES,
-            "log_lines": len(j["log"]),
-            "tail": "\n".join(j["log"][-2:]),
-        } for j in jobs]
+        now = _time.time()
+        items = []
+        for j in jobs:
+            expires_in = None
+            if j["state"] in FINISHED_TAG_STATES and j.get("ended"):
+                expires_in = max(0, int(JOB_TTL_SECONDS - (now - j["ended"])))
+            items.append({
+                "job_id": j["id"], "rel_path": j["rel_path"], "state": j["state"],
+                "returncode": j["returncode"],
+                "done": j["state"] in FINISHED_TAG_STATES,
+                "log_lines": len(j["log"]),
+                "tail": "\n".join(j["log"][-2:]),
+                "expires_in": expires_in,
+            })
         running = sum(1 for j in jobs if j["state"] == "running")
         queued = sum(1 for j in jobs if j["state"] == "queued")
         finished = sum(1 for j in jobs if j["state"] in FINISHED_TAG_STATES)

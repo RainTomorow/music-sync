@@ -433,6 +433,19 @@
                     tail.textContent = j.tail;
                     wrap.appendChild(tail);
                 }
+                if (j.done && j.expires_in !== null && j.expires_in !== undefined) {
+                    const exp = document.createElement('div');
+                    exp.className = 'qtail';
+                    const s = j.expires_in;
+                    exp.textContent = s >= 3600 ? '· clears in ' + Math.floor(s / 3600) + 'h'
+                        : s >= 60 ? '· clears in ' + Math.floor(s / 60) + 'm' : '· clears soon';
+                    wrap.appendChild(exp);
+                }
+                    const tail = document.createElement('div');
+                    tail.className = 'qtail';
+                    tail.textContent = j.tail;
+                    wrap.appendChild(tail);
+                }
                 body.appendChild(wrap);
             });
         }
