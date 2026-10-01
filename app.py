@@ -265,10 +265,15 @@ async def _main():
     result = await run_tagging_pipeline(work_root, original_filename=src.name, verbose_all=True)
     print(result.get("log", ""), flush=True)
     print("[matched_pass] %s" % (result.get("matched_pass"),), flush=True)
-    out = processed / src.name
-    if out.exists():
-        shutil.copy2(out, src)
-        print("[copy-back] enriched file saved", flush=True)
+    # manual_fallback organizes output into Artist/Album subdirs, so the
+    # enriched file is rarely at processed/<original name> — search for it.
+    outs = sorted(
+        p for p in processed.rglob("*")
+        if p.is_file() and p.suffix.lower() in (".flac", ".mp3", ".m4a", ".ogg", ".wav")
+    )
+    if outs:
+        shutil.copy2(outs[0], src)
+        print("[copy-back] enriched file saved from %s" % (outs[0].relative_to(processed),), flush=True)
     else:
         print("[warn] pipeline produced no output file; original left untouched", flush=True)
 
