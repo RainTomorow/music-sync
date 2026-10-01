@@ -32,8 +32,9 @@ A comprehensive music synchronization and metadata tagging system designed for a
 
 3. Ensure dependencies are installed:
    ```bash
-   pip3 install flask mutagen
+   pip3 install flask mutagen pillow
    ```
+   (`pillow` is optional but recommended — without it cover uploads are stored as-is with only type/size checks; with it they are validated and normalized to square max-1000px JPEG/PNG.)
 
 4. Start the server (using tmux or nohup to keep it running):
    ```bash

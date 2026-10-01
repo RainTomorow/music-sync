@@ -13,6 +13,15 @@
         .btn-secondary { background: #2a2a2a; color: white; border: 1px solid #444; margin-right: 10px; text-decoration: none;}
         .btn-secondary:hover { background: #3a3a3a; }
         .header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 20px; }
+        .cover-section { background: #1e1e1e; border: 1px solid #444; border-radius: 6px; padding: 15px; margin-bottom: 20px; display: flex; gap: 15px; align-items: flex-start; }
+        .cover-preview { width: 160px; height: 160px; object-fit: cover; border-radius: 4px; background: #2a2a2a; flex-shrink: 0; }
+        .cover-placeholder { width: 160px; height: 160px; border-radius: 4px; background: #2a2a2a; display: flex; align-items: center; justify-content: center; font-size: 48px; color: #777; flex-shrink: 0; }
+        .cover-controls { flex: 1; font-size: 0.9em; color: #ccc; }
+        .cover-hint { color: #888; font-size: 0.85em; margin: 8px 0; line-height: 1.5; }
+        .cover-status { margin-top: 8px; font-size: 0.9em; min-height: 1.2em; }
+        .cover-status.error { color: #ff6b6b; }
+        .cover-status.ok { color: #1db954; }
+        input[type="file"] { color: #ccc; }
     </style>
 </head>
 <body>
@@ -24,6 +33,26 @@
     <h3 style="color:#aaa;">{{ path }}</h3>
 
     <div id="loading">Loading...</div>
+
+    <div id="coverSection" class="cover-section" style="display:none;">
+        <div>
+            <img id="currentCover" class="cover-preview" style="display:none;" alt="album cover" />
+            <div id="noCover" class="cover-placeholder">&#127925;</div>
+        </div>
+        <div class="cover-controls">
+            <label>Album Cover</label>
+            <div class="cover-hint">
+                JPEG, PNG or WebP &bull; max 5MB &bull; 300&times;300px min &bull; 3000&times;3000px max.<br>
+                Square recommended &mdash; non-square images are center-cropped, larger ones resized to max 1000px (JPEG q85) for player compatibility.
+            </div>
+            <input type="file" id="coverFile" accept="image/jpeg,image/png,image/webp" />
+            <div id="coverInfo" class="cover-hint"></div>
+            <div style="margin-top:10px;">
+                <button type="button" id="uploadCoverBtn" class="btn" disabled>Upload Cover</button>
+            </div>
+            <div id="coverStatus" class="cover-status"></div>
+        </div>
+    </div>
 
     <form id="editForm" style="display:none;" onsubmit="saveTags(event)">
         <div class="form-group">
@@ -47,6 +76,102 @@
 
     <script>
         const path = "{{ path }}";
+        const MAX_BYTES = 5 * 1024 * 1024;
+        const MIN_DIM = 300;
+        const MAX_DIM = 3000;
+        const ALLOWED = ["image/jpeg", "image/png", "image/webp"];
+        let pendingCoverFile = null;
+
+        function refreshCover() {
+            const img = document.getElementById('currentCover');
+            const none = document.getElementById('noCover');
+            img.style.display = 'none';
+            none.style.display = 'flex';
+            const url = '/api/cover?path=' + encodeURIComponent(path) + '&t=' + Date.now();
+            const probe = new Image();
+            probe.onload = () => { img.src = url; img.style.display = 'block'; none.style.display = 'none'; };
+            probe.onerror = () => { img.style.display = 'none'; none.style.display = 'flex'; };
+            probe.src = url;
+        }
+
+        function setCoverStatus(msg, isError) {
+            const el = document.getElementById('coverStatus');
+            el.textContent = msg || '';
+            el.className = 'cover-status' + (msg ? (isError ? ' error' : ' ok') : '');
+        }
+
+        document.getElementById('coverFile').addEventListener('change', (e) => {
+            pendingCoverFile = null;
+            document.getElementById('uploadCoverBtn').disabled = true;
+            document.getElementById('coverInfo').textContent = '';
+            setCoverStatus('');
+            const f = e.target.files[0];
+            if (!f) return;
+            if (!ALLOWED.includes(f.type)) {
+                setCoverStatus("Unsupported type '" + f.type + "'. Use JPEG, PNG or WebP.", true);
+                return;
+            }
+            if (f.size > MAX_BYTES) {
+                setCoverStatus("File too large (" + Math.round(f.size/1024) + "KB). Max is 5MB.", true);
+                return;
+            }
+            const url = URL.createObjectURL(f);
+            const img = new Image();
+            img.onload = () => {
+                URL.revokeObjectURL(url);
+                const info = img.naturalWidth + "×" + img.naturalHeight + "px, " + Math.round(f.size/1024) + "KB";
+                if (img.naturalWidth < MIN_DIM || img.naturalHeight < MIN_DIM) {
+                    setCoverStatus("Too small (" + info + "). Minimum is 300×300px.", true);
+                    return;
+                }
+                if (img.naturalWidth > MAX_DIM || img.naturalHeight > MAX_DIM) {
+                    setCoverStatus("Too large (" + info + "). Maximum is 3000×3000px.", true);
+                    return;
+                }
+                let note = info;
+                if (img.naturalWidth !== img.naturalHeight) {
+                    note += " — non-square, will be center-cropped to square.";
+                }
+                if (Math.max(img.naturalWidth, img.naturalHeight) > 1000) {
+                    note += " Will be resized to max 1000px.";
+                }
+                document.getElementById('coverInfo').textContent = note;
+                // Show selected image as preview
+                const prev = document.getElementById('currentCover');
+                prev.src = URL.createObjectURL(f);
+                prev.style.display = 'block';
+                document.getElementById('noCover').style.display = 'none';
+                pendingCoverFile = f;
+                document.getElementById('uploadCoverBtn').disabled = false;
+                setCoverStatus("Ready to upload.", false);
+            };
+            img.onerror = () => setCoverStatus("Could not read image file.", true);
+            img.src = url;
+        });
+
+        document.getElementById('uploadCoverBtn').addEventListener('click', () => {
+            if (!pendingCoverFile) return;
+            const btn = document.getElementById('uploadCoverBtn');
+            btn.disabled = true;
+            setCoverStatus("Uploading...", false);
+            const fd = new FormData();
+            fd.append('file', pendingCoverFile);
+            fetch('/api/cover?path=' + encodeURIComponent(path), { method: 'POST', body: fd })
+                .then(res => res.json().then(d => ({ status: res.status, body: d })))
+                .then(({ status, body }) => {
+                    if (body.success) {
+                        setCoverStatus("Cover updated!", false);
+                        document.getElementById('coverFile').value = '';
+                        document.getElementById('coverInfo').textContent = '';
+                        pendingCoverFile = null;
+                        refreshCover();
+                    } else {
+                        setCoverStatus("Error: " + (body.error || status), true);
+                        btn.disabled = false;
+                    }
+                })
+                .catch(err => { setCoverStatus("Upload failed: " + err, true); btn.disabled = false; });
+        });
         
         // Load tags
         fetch('/api/tags?path=' + encodeURIComponent(path))
@@ -58,6 +183,8 @@
                     return;
                 }
                 document.getElementById('editForm').style.display = 'block';
+                document.getElementById('coverSection').style.display = 'flex';
+                refreshCover();
                 document.getElementById('title').value = data.title || '';
                 document.getElementById('artist').value = data.artist || '';
                 document.getElementById('album').value = data.album || '';
