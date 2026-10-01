@@ -32,7 +32,7 @@
         <tr>
             <td>
                 <div class="cover-wrap">
-                    <img class="cover-thumb" style="display:none;" src="/api/cover?path={{ f.rel_path | urlencode }}&thumb=1" alt="" loading="lazy" onerror="this.remove();" onload="this.style.display='block'; this.parentElement.querySelector('.cover-placeholder').style.display='none';" />
+                    <img class="cover-thumb" style="display:none;" src="/api/cover?path={{ f.rel_path | urlencode }}&amp;thumb=1" alt="" loading="eager" onerror="this.remove();" onload="this.style.display='block'; this.parentElement.querySelector('.cover-placeholder').style.display='none';" />
                     <div class="cover-placeholder">&#127925;</div>
                 </div>
             </td>
