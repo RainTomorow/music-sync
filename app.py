@@ -218,7 +218,8 @@ def api_cover():
         except Exception as e:
             return jsonify({"error": str(e)}), 500
 
-# --- Live tagger jobs (Run Tagger with streaming status) ---
+# --- Live tagger jobs (Run Tagger with streaming status + queue) ---
+# One job runs at a time (Pi 1 + shared bot_work dir); the rest wait queued.
 import subprocess as _subprocess
 import sys as _sys
 import threading as _threading
@@ -227,8 +228,10 @@ import uuid as _uuid
 
 TAG_JOBS: dict = {}
 TAG_LOCK = _threading.Lock()
+TAG_SEQ = 0
 MAX_TAG_LOG_LINES = 500
-MAX_TAG_JOBS = 20
+MAX_TAG_JOBS = 100
+FINISHED_TAG_STATES = ("done", "error", "cancelled")
 
 
 def _tag_job_append(job: dict, line: str):
@@ -238,12 +241,28 @@ def _tag_job_append(job: dict, line: str):
         del lines[:len(lines) - MAX_TAG_LOG_LINES]
 
 
-def _run_tag_job(job_id: str, rel_path: str, full_path_str: str):
+def _maybe_start_next_locked():
+    """Pick the oldest queued job and run it. Call with TAG_LOCK held."""
+    for job in TAG_JOBS.values():
+        if job.get("state") == "running":
+            return
+    queued = [j for j in TAG_JOBS.values() if j.get("state") == "queued"]
+    if not queued:
+        return
+    nxt = min(queued, key=lambda j: j["seq"])
+    nxt["state"] = "running"
+    t = _threading.Thread(target=_run_tag_job, args=(nxt["id"],), daemon=True)
+    t.start()
+
+
+def _run_tag_job(job_id: str):
     job = TAG_JOBS.get(job_id)
     if job is None:
         return
-    _tag_job_append(job, f"$ tag {rel_path}")
-    _tag_job_append(job, "Starting enrichment (beets + lyrics pipeline)...")
+    with TAG_LOCK:
+        _tag_job_append(job, f"$ tag {job['rel_path']}")
+        _tag_job_append(job, "Starting enrichment (beets + lyrics pipeline)...")
+        full_path_str = job["full_path"]
     webapp_dir = str(Path(__file__).resolve().parent)
     snippet = (
         "import sys; "
@@ -264,7 +283,10 @@ def _run_tag_job(job_id: str, rel_path: str, full_path_str: str):
             _tag_job_append(job, f"ERROR: could not start tagger: {e}")
             job["state"] = "error"
             job["ended"] = _time.time()
+            _maybe_start_next_locked()
         return
+    with TAG_LOCK:
+        job["proc"] = proc
     try:
         assert proc.stdout is not None
         for line in proc.stdout:
@@ -276,16 +298,23 @@ def _run_tag_job(job_id: str, rel_path: str, full_path_str: str):
             _tag_job_append(job, f"ERROR: {e}")
             job["state"] = "error"
             job["ended"] = _time.time()
+            job.pop("proc", None)
+            _maybe_start_next_locked()
         return
     with TAG_LOCK:
         job["returncode"] = rc
         job["ended"] = _time.time()
-        if rc == 0:
+        job.pop("proc", None)
+        if job.get("cancel_requested"):
+            job["state"] = "cancelled"
+            _tag_job_append(job, "Cancelled by user.")
+        elif rc == 0:
             job["state"] = "done"
             _tag_job_append(job, "Finished successfully. Reload the library to see updates.")
         else:
             job["state"] = "error"
             _tag_job_append(job, f"Tagger exited with code {rc}.")
+        _maybe_start_next_locked()
 
 
 def _resolve_music_file(rel_path: str):
@@ -303,6 +332,7 @@ def _resolve_music_file(rel_path: str):
 
 
 def _start_tag_job():
+    global TAG_SEQ
     data = request.get_json(silent=True) or {}
     rel_path = (data.get("path") or "").strip()
     if not rel_path:
@@ -311,23 +341,29 @@ def _start_tag_job():
     if resolved is None:
         return jsonify({"error": "File not found"}), 404
     with TAG_LOCK:
-        for jid, job in TAG_JOBS.items():
-            if job.get("state") == "running":
-                return jsonify({"error": "A tagging job is already running", "job_id": jid}), 409
         # Drop oldest finished jobs so the dict can't grow forever.
-        finished = [jid for jid, job in TAG_JOBS.items() if job.get("state") != "running"]
-        while len(TAG_JOBS) >= MAX_TAG_JOBS and finished:
-            TAG_JOBS.pop(finished.pop(0), None)
+        # Queued/running jobs are never evicted.
+        while len(TAG_JOBS) >= MAX_TAG_JOBS:
+            finished = sorted(
+                (j for j in TAG_JOBS.values() if j.get("state") in FINISHED_TAG_STATES),
+                key=lambda j: j["seq"],
+            )
+            if not finished:
+                break
+            TAG_JOBS.pop(finished[0]["id"], None)
+        TAG_SEQ += 1
         job_id = _uuid.uuid4().hex[:12]
         TAG_JOBS[job_id] = {
-            "id": job_id, "rel_path": rel_path, "state": "running",
-            "log": [], "returncode": None,
+            "id": job_id, "rel_path": rel_path, "full_path": str(resolved),
+            "state": "queued", "seq": TAG_SEQ,
+            "log": [f"Queued #{TAG_SEQ}."], "returncode": None,
             "started": _time.time(), "ended": None,
+            "cancel_requested": False,
         }
-    t = _threading.Thread(target=_run_tag_job,
-                          args=(job_id, rel_path, str(resolved)), daemon=True)
-    t.start()
-    return jsonify({"job_id": job_id})
+        position = sum(1 for j in TAG_JOBS.values() if j.get("state") == "queued")
+        _maybe_start_next_locked()
+        state = TAG_JOBS[job_id]["state"]
+    return jsonify({"job_id": job_id, "state": state, "position": position})
 
 
 @app.route("/api/tag", methods=["POST"])
@@ -355,9 +391,56 @@ def api_tag_status():
             "job_id": job["id"], "rel_path": job["rel_path"],
             "state": job["state"], "log": "\n".join(job["log"]),
             "returncode": job["returncode"],
-            "done": job["state"] in ("done", "error"),
+            "done": job["state"] in FINISHED_TAG_STATES,
         }
     return jsonify(snapshot)
+
+
+@app.route("/api/tag/jobs", methods=["GET"])
+def api_tag_jobs():
+    # Lightweight queue overview for the floating panel (no full logs).
+    with TAG_LOCK:
+        jobs = sorted(TAG_JOBS.values(), key=lambda j: j["seq"])
+        items = [{
+            "job_id": j["id"], "rel_path": j["rel_path"], "state": j["state"],
+            "returncode": j["returncode"],
+            "done": j["state"] in FINISHED_TAG_STATES,
+            "log_lines": len(j["log"]),
+            "tail": "\n".join(j["log"][-2:]),
+        } for j in jobs]
+        running = sum(1 for j in jobs if j["state"] == "running")
+        queued = sum(1 for j in jobs if j["state"] == "queued")
+        finished = sum(1 for j in jobs if j["state"] in FINISHED_TAG_STATES)
+    return jsonify({"jobs": items, "running": running, "queued": queued,
+                    "finished": finished, "total": len(items)})
+
+
+@app.route("/api/tag/cancel", methods=["POST"])
+def api_tag_cancel():
+    data = request.get_json(silent=True) or {}
+    job_id = (data.get("job_id") or "").strip()
+    if not job_id:
+        return jsonify({"error": "No job_id provided"}), 400
+    with TAG_LOCK:
+        job = TAG_JOBS.get(job_id)
+        if job is None:
+            return jsonify({"error": "Unknown job_id"}), 404
+        state = job.get("state")
+        if state == "queued":
+            job["state"] = "cancelled"
+            job["ended"] = _time.time()
+            _tag_job_append(job, "Cancelled by user (was queued).")
+            return jsonify({"job_id": job_id, "state": "cancelled"})
+        if state == "running":
+            job["cancel_requested"] = True
+            proc = job.get("proc")
+            if proc is not None:
+                try:
+                    proc.terminate()
+                except Exception as e:
+                    return jsonify({"error": f"Could not stop job: {e}"}), 500
+            return jsonify({"job_id": job_id, "state": "running", "cancelling": True})
+        return jsonify({"error": f"Job already {state}"}), 400
 
 
 if __name__ == "__main__":

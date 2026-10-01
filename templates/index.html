@@ -29,6 +29,22 @@
         .taghead { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; font-size: 1.1em; }
         .taglog { background: #0d0d0d; border: 1px solid #333; border-radius: 4px; padding: 10px; max-height: 50vh; overflow-y: auto; white-space: pre-wrap; word-break: break-word; font-size: 0.85em; color: #ddd; margin: 0; }
         .tagfoot { display: flex; gap: 8px; margin-top: 10px; }
+        .selbar { display: flex; gap: 10px; align-items: center; margin: 12px 0 0 0; flex-wrap: wrap; background: #1e1e1e; border: 1px solid #444; border-radius: 6px; padding: 8px 12px; }
+        .status-queue { background: #2a6db9; color: #fff; }
+        .status-cancel { background: #555; color: #fff; }
+        input[type="checkbox"] { width: 16px; height: 16px; accent-color: #1db954; cursor: pointer; }
+        .queuepanel { position: fixed; right: 16px; bottom: 16px; width: min(430px, calc(100vw - 32px)); background: #1e1e1e; border: 1px solid #444; border-radius: 8px; z-index: 40; box-shadow: 0 8px 30px rgba(0,0,0,0.5); }
+        .queuehead { display: flex; align-items: center; justify-content: space-between; padding: 10px 12px; cursor: pointer; user-select: none; }
+        .queuebody { max-height: 52vh; overflow-y: auto; border-top: 1px solid #333; padding: 8px 12px; display: flex; flex-direction: column; gap: 8px; }
+        .queuepanel.collapsed .queuebody { display: none; }
+        .qjob { background: #141414; border: 1px solid #333; border-radius: 6px; padding: 8px; }
+        .qtop { display: flex; align-items: center; gap: 8px; }
+        .qname { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.9em; }
+        .qtail { color: #888; font-size: 0.8em; margin-top: 4px; white-space: pre-wrap; word-break: break-word; }
+        pre.qlog { background: #0d0d0d; border: 1px solid #333; border-radius: 4px; padding: 8px; max-height: 30vh; overflow-y: auto; white-space: pre-wrap; word-break: break-word; font-size: 0.8em; color: #ddd; margin: 6px 0 0 0; }
+        .qbtn { background: none; border: none; color: #1db954; cursor: pointer; font-size: 0.85em; padding: 0; }
+        .qbtn.danger { color: #ff6b6b; }
+        .qempty { color: #888; font-size: 0.9em; text-align: center; padding: 12px; }
     </style>
 </head>
 <body>
@@ -48,8 +64,14 @@
             Showing {{ files|length }} of {{ total }} file(s){% if q %} matching "{{ q }}"{% endif %} — Page {{ page }} of {{ total_pages }} ({{ per_page }}/page)
         {% endif %}
     </div>
+    <div class="selbar">
+        <span id="selCount">0 selected</span>
+        <button class="btn" id="runSelBtn" onclick="runSelected()">Run Tagger for selected</button>
+        <button class="btn" style="background:#2a2a2a; color:#fff; border:1px solid #444;" onclick="clearSelection()">Clear</button>
+    </div>
     <table>
         <tr>
+            <th><input type="checkbox" id="selAll" title="Select all on this page" /></th>
             <th>Cover</th>
             <th>File</th>
             <th>Art</th>
@@ -59,6 +81,7 @@
         </tr>
         {% for f in files %}
         <tr>
+            <td><input type="checkbox" class="rowsel" data-path="{{ f.rel_path }}" /></td>
             <td>
                 <div class="cover-wrap">
                     <img class="cover-thumb" style="display:none;" src="/api/cover?path={{ f.rel_path | urlencode }}&amp;thumb=1" alt="" loading="eager" onerror="this.remove();" onload="this.style.display='block'; this.parentElement.querySelector('.cover-placeholder').style.display='none';" />
@@ -122,6 +145,14 @@
     </div>
     {% endif %}
 
+    <div id="queuePanel" class="queuepanel collapsed" style="display:none;">
+        <div class="queuehead" onclick="toggleQueue()">
+            <strong>Tagger queue</strong>
+            <span><span id="queueSummary" class="tagsub"></span> <span id="queueChevron">▲</span></span>
+        </div>
+        <div class="queuebody" id="queueBody"></div>
+    </div>
+
     <div id="tagModal" class="tagmodal">
         <div class="tagdialog">
             <div class="taghead">
@@ -134,7 +165,7 @@
                 <button id="tagReload" class="btn" style="display:none;" onclick="window.location.reload()">Reload library</button>
                 <button class="btn" style="background:#2a2a2a; color:#fff; border:1px solid #444;" onclick="closeTagModal()">Close</button>
             </div>
-            <div class="tagsub">Closing keeps the job running on the Pi — reopen via Run Tagger to follow it (one job at a time).</div>
+            <div class="tagsub">Closing keeps the job running on the Pi — track it in the Tagger queue panel (bottom-right).</div>
         </div>
     </div>
 
@@ -152,8 +183,15 @@
 
         function setTagState(state) {
             const el = document.getElementById('tagState');
-            el.textContent = state === 'running' ? '● Running' : state === 'done' ? '✔ Done' : state === 'error' ? '✖ Error' : state;
-            el.className = 'tag-status ' + (state === 'done' ? 'status-yes' : state === 'error' ? 'status-no' : 'status-run');
+            const labels = { running: '● Running', queued: '… Queued', done: '✔ Done', error: '✖ Error', cancelled: '✖ Cancelled' };
+            const classes = { done: 'status-yes', error: 'status-no', cancelled: 'status-cancel', queued: 'status-queue' };
+            el.textContent = labels[state] || state;
+            el.className = 'tag-status ' + (classes[state] || 'status-run');
+        }
+
+        function pillClass(state) {
+            return state === 'done' ? 'status-yes' : state === 'error' ? 'status-no'
+                : state === 'cancelled' ? 'status-cancel' : state === 'queued' ? 'status-queue' : 'status-run';
         }
 
         function closeTagModal() {
@@ -213,6 +251,7 @@
                 if (status !== 200 || !body.job_id) {
                     throw new Error(body.error || ('HTTP ' + status));
                 }
+                refreshQueue();
                 followTagJob(body.job_id);
             }).catch(err => {
                 btn.disabled = false;
@@ -220,6 +259,200 @@
                 setTagState('error');
             });
         }
+
+        /* ---- Batch selection (persisted across pages in this tab) ---- */
+        const selKey = 'taggerSelected';
+        let selected = new Set();
+        try { selected = new Set(JSON.parse(sessionStorage.getItem(selKey) || '[]')); }
+        catch (e) { selected = new Set(); }
+
+        function saveSel() {
+            try { sessionStorage.setItem(selKey, JSON.stringify([...selected])); } catch (e) {}
+        }
+
+        function refreshSelUI() {
+            const boxes = [...document.querySelectorAll('.rowsel')];
+            boxes.forEach(b => { b.checked = selected.has(b.getAttribute('data-path')); });
+            const all = document.getElementById('selAll');
+            if (all) { all.checked = boxes.length > 0 && boxes.every(b => b.checked); }
+            document.getElementById('selCount').textContent = selected.size + ' selected';
+            document.getElementById('runSelBtn').disabled = selected.size === 0;
+        }
+
+        function clearSelection() {
+            selected.clear(); saveSel(); refreshSelUI();
+        }
+
+        async function runSelected() {
+            if (selected.size === 0) return;
+            const btn = document.getElementById('runSelBtn');
+            btn.disabled = true;
+            const paths = [...selected];
+            let started = 0, failed = 0;
+            for (const p of paths) {
+                try {
+                    const res = await fetch('/api/tag', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ path: p })
+                    });
+                    const body = await res.json();
+                    if (res.status === 200 && body.job_id) { started++; }
+                    else { failed++; }
+                } catch (e) { failed++; }
+            }
+            btn.disabled = false;
+            if (failed > 0) { alert('Could not queue ' + failed + ' file(s).'); }
+            openQueue();
+            refreshQueue();
+        }
+
+        /* ---- Floating collapsible queue panel ---- */
+        let expandedJob = null;
+
+        function toggleQueue() {
+            const p = document.getElementById('queuePanel');
+            p.classList.toggle('collapsed');
+            document.getElementById('queueChevron').textContent =
+                p.classList.contains('collapsed') ? '▲' : '▼';
+        }
+
+        function openQueue() {
+            const p = document.getElementById('queuePanel');
+            p.style.display = '';
+            p.classList.remove('collapsed');
+            document.getElementById('queueChevron').textContent = '▼';
+        }
+
+        function queuePill(state) {
+            const labels = { queued: '… Queued', running: '● Running', done: '✔ Done', error: '✖ Error', cancelled: '✖ Cancelled' };
+            return { text: labels[state] || state, cls: pillClass(state) };
+        }
+
+        async function cancelJob(jobId) {
+            await fetch('/api/tag/cancel', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ job_id: jobId })
+            });
+            refreshQueue();
+        }
+
+        function toggleJobLog(jobId) {
+            expandedJob = (expandedJob === jobId) ? null : jobId;
+            refreshQueue();
+        }
+
+        async function refreshQueue() {
+            let data;
+            try {
+                const res = await fetch('/api/tag/jobs');
+                data = await res.json();
+            } catch (e) { return; }
+            const panel = document.getElementById('queuePanel');
+            if (!data || data.total === 0) {
+                if (!expandedJob) { panel.style.display = 'none'; }
+                return;
+            }
+            panel.style.display = '';
+            const parts = [];
+            if (data.running) parts.push('● ' + data.running + ' running');
+            if (data.queued) parts.push('… ' + data.queued + ' queued');
+            if (data.finished) parts.push('✔ ' + data.finished + ' done');
+            document.getElementById('queueSummary').textContent = parts.join(' · ') || (data.total + ' jobs');
+
+            // Full log for the expanded job (one extra light request).
+            let fullLog = null, fullState = null;
+            if (expandedJob) {
+                try {
+                    const r = await fetch('/api/tag/status?job_id=' + encodeURIComponent(expandedJob));
+                    const s = await r.json();
+                    if (r.status === 200) { fullLog = s.log; fullState = s.state; }
+                    else { expandedJob = null; }
+                } catch (e) { /* keep previous render */ }
+            }
+
+            const body = document.getElementById('queueBody');
+            body.innerHTML = '';
+            [...data.jobs].reverse().forEach(j => {
+                const wrap = document.createElement('div');
+                wrap.className = 'qjob';
+                const top = document.createElement('div');
+                top.className = 'qtop';
+                const name = document.createElement('span');
+                name.className = 'qname';
+                name.textContent = j.rel_path;
+                name.title = j.rel_path;
+                const pill = document.createElement('span');
+                const p = queuePill(j.state);
+                pill.className = 'tag-status ' + p.cls;
+                pill.textContent = p.text;
+                top.appendChild(name);
+                top.appendChild(pill);
+                wrap.appendChild(top);
+                if (j.state === 'queued' || j.state === 'running') {
+                    const row = document.createElement('div');
+                    row.style.marginTop = '4px';
+                    const c = document.createElement('button');
+                    c.className = 'qbtn danger';
+                    c.textContent = 'Cancel';
+                    c.onclick = () => cancelJob(j.job_id);
+                    row.appendChild(c);
+                    const t = document.createElement('button');
+                    t.className = 'qbtn';
+                    t.style.marginLeft = '10px';
+                    t.textContent = expandedJob === j.job_id ? 'Collapse log ▲' : 'Expand log ▼';
+                    t.onclick = () => toggleJobLog(j.job_id);
+                    row.appendChild(t);
+                    wrap.appendChild(row);
+                } else {
+                    const row = document.createElement('div');
+                    row.style.marginTop = '4px';
+                    const t = document.createElement('button');
+                    t.className = 'qbtn';
+                    t.textContent = expandedJob === j.job_id ? 'Collapse log ▲' : 'Expand log ▼';
+                    t.onclick = () => toggleJobLog(j.job_id);
+                    row.appendChild(t);
+                    wrap.appendChild(row);
+                }
+                if (expandedJob === j.job_id) {
+                    const pre = document.createElement('pre');
+                    pre.className = 'qlog';
+                    pre.textContent = fullLog !== null ? (fullLog || '(no output yet)') : (j.tail || '(no output yet)');
+                    wrap.appendChild(pre);
+                    pre.scrollTop = pre.scrollHeight;
+                } else if (j.tail) {
+                    const tail = document.createElement('div');
+                    tail.className = 'qtail';
+                    tail.textContent = j.tail;
+                    wrap.appendChild(tail);
+                }
+                body.appendChild(wrap);
+            });
+        }
+
+        document.addEventListener('DOMContentLoaded', () => {
+            refreshSelUI();
+            document.querySelectorAll('.rowsel').forEach(b => {
+                b.addEventListener('change', () => {
+                    const p = b.getAttribute('data-path');
+                    if (b.checked) { selected.add(p); } else { selected.delete(p); }
+                    saveSel(); refreshSelUI();
+                });
+            });
+            const all = document.getElementById('selAll');
+            if (all) {
+                all.addEventListener('change', () => {
+                    document.querySelectorAll('.rowsel').forEach(b => {
+                        const p = b.getAttribute('data-path');
+                        if (all.checked) { selected.add(p); } else { selected.delete(p); }
+                    });
+                    saveSel(); refreshSelUI();
+                });
+            }
+            refreshQueue();
+            setInterval(() => { if (!document.hidden) { refreshQueue(); } }, 2500);
+        });
     </script>
 </body>
 </html>
