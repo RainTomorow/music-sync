@@ -27,14 +27,21 @@ A comprehensive music synchronization and metadata tagging system designed for a
 2. Place these files in `/home/pi/webapp`:
    - `app.py`
    - `manual_tagger.py`
+   - `tagger_worker.py`
    - `templates/index.html`
    - `templates/edit.html`
+   (`bot.py` + `tagger.py` already live on the Pi and are treated as the
+   source of truth for the tagging pipeline — not modified by this repo.)
 
 3. Ensure dependencies are installed:
    ```bash
    pip3 install flask mutagen pillow
+   sudo apt-get install -y beets
+   # fpcalc (Chromaprint) ships with Raspberry Pi OS at /usr/bin/fpcalc
    ```
    (`pillow` is optional but recommended — without it cover uploads are stored as-is with only type/size checks; with it they are validated and normalized to square max-1000px JPEG/PNG.)
+   (`beets` enables real MusicBrainz matching in the tagger; without it the
+   pipeline falls back to existing embedded tags + lyrics/art lookup.)
 
 4. Start the server (using tmux or nohup to keep it running):
    ```bash
@@ -48,6 +55,8 @@ A comprehensive music synchronization and metadata tagging system designed for a
 
 - The Flask app must run with `debug=False` on the Pi to prevent the Werkzeug reloader from spawning double processes and hanging the system.
 - `manual_tagger.py` bypasses all heavy machine learning and bot dependencies to ensure the web dashboard can load instantly even on constrained hardware like a Raspberry Pi 1.
+- `tagger_worker.py` is a persistent subprocess that imports the heavy tagger (`bot.py`) once and stays resident in RAM, so queued files don't each pay the ~1min Pi import cost. Flask supervises it (restarts on crash/cancel) and streams its log lines into each job.
+- Run Tagger processes one file at a time (the pipeline uses a shared `bot_work/` dir); extra files wait `queued` and run sequentially.
 
 ## Sync App
 
