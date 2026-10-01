@@ -232,9 +232,17 @@ import uuid as _uuid
 TAG_JOBS: dict = {}
 TAG_LOCK = _threading.Lock()
 TAG_SEQ = 0
-MAX_TAG_LOG_LINES = 500
+MAX_TAG_LOG_LINES = 800
 MAX_TAG_JOBS = 100
 FINISHED_TAG_STATES = ("done", "error", "cancelled")
+# beets -v spams hundreds of internal lines per pass; drop them from the web
+# log so the cap keeps real progress (passes, matches, fallbacks).
+BEETS_NOISE_RE = None
+try:
+    import re as _re
+    BEETS_NOISE_RE = _re.compile(r"^Sending event: ")
+except Exception:
+    BEETS_NOISE_RE = None
 TAG_WORKER_SCRIPT = str(Path(__file__).resolve().parent / "tagger_worker.py")
 
 # Supervisor state for the single persistent worker process.
@@ -315,6 +323,8 @@ def _worker_reader(proc):
                     continue
                 cur = WORKER.get("current")
                 if cur is not None and cur.get("state") == "running":
+                    if BEETS_NOISE_RE is not None and BEETS_NOISE_RE.match(line):
+                        continue
                     _tag_job_append(cur, line)
                 else:
                     # Output with no job attached (e.g. import tracebacks when
