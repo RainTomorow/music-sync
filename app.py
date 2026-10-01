@@ -218,8 +218,11 @@ def api_cover():
         except Exception as e:
             return jsonify({"error": str(e)}), 500
 
-# --- Live tagger jobs (Run Tagger with streaming status + queue) ---
-# One job runs at a time (Pi 1 + shared bot_work dir); the rest wait queued.
+# --- Live tagger jobs (persistent RAM worker + sequential queue) ---
+# tagger_worker.py imports the heavy bot.py pipeline once and stays resident
+# in RAM; jobs stream to it over stdin. One job runs at a time (Pi 1 +
+# shared bot_work dir); the rest wait queued.
+import json as _json
 import subprocess as _subprocess
 import sys as _sys
 import threading as _threading
@@ -232,54 +235,14 @@ TAG_SEQ = 0
 MAX_TAG_LOG_LINES = 500
 MAX_TAG_JOBS = 100
 FINISHED_TAG_STATES = ("done", "error", "cancelled")
+TAG_WORKER_SCRIPT = str(Path(__file__).resolve().parent / "tagger_worker.py")
 
-# Mirrors tagger.async_tag_file (workspace copy -> pipeline -> copy back),
-# but streams the pipeline's own log_lines + logger output to stdout so the
-# web UI shows a verbose live log. bot.py only configures logging under
-# __main__, so when imported its log.info lines would otherwise be dropped,
-# and tagger.py discards the returned {"log": ...} dict.
-TAG_WORKER_SNIPPET = """
-import sys, asyncio, shutil, logging
-from pathlib import Path
+# Supervisor state for the single persistent worker process.
+WORKER: dict = {"proc": None, "warming": False, "current": None, "early": []}
 
-_h = logging.StreamHandler(sys.stdout)
-_h.setFormatter(logging.Formatter("[%(name)s] %(message)s"))
-for _n in ("tagger_bot", "beets"):
-    _lg = logging.getLogger(_n)
-    _lg.addHandler(_h)
-    _lg.setLevel(logging.INFO)
-
-print("Loading tagger (imports can take a while on Pi)...", flush=True)
-from bot import run_tagging_pipeline
-
-async def _main():
-    src = Path(sys.argv[1])
-    work_root = Path.cwd() / "bot_work"
-    incoming = work_root / "incoming"
-    processed = work_root / "processed"
-    if work_root.exists():
-        shutil.rmtree(work_root, ignore_errors=True)
-    incoming.mkdir(parents=True, exist_ok=True)
-    processed.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(src, incoming / src.name)
-    result = await run_tagging_pipeline(work_root, original_filename=src.name, verbose_all=True)
-    print(result.get("log", ""), flush=True)
-    print("[matched_pass] %s" % (result.get("matched_pass"),), flush=True)
-    # manual_fallback organizes output into Artist/Album subdirs, so the
-    # enriched file is rarely at processed/<original name> — search for it.
-    outs = sorted(
-        p for p in processed.rglob("*")
-        if p.is_file() and p.suffix.lower() in (".flac", ".mp3", ".m4a", ".ogg", ".wav")
-    )
-    if outs:
-        shutil.copy2(outs[0], src)
-        print("[copy-back] enriched file saved from %s" % (outs[0].relative_to(processed),), flush=True)
-    else:
-        print("[warn] pipeline produced no output file; original left untouched", flush=True)
-
-asyncio.run(_main())
-print("DONE", flush=True)
-"""
+def _worker_alive_locked():
+    proc = WORKER.get("proc")
+    return proc is not None and proc.poll() is None
 
 
 def _tag_job_append(job: dict, line: str):
@@ -289,72 +252,133 @@ def _tag_job_append(job: dict, line: str):
         del lines[:len(lines) - MAX_TAG_LOG_LINES]
 
 
-def _maybe_start_next_locked():
-    """Pick the oldest queued job and run it. Call with TAG_LOCK held."""
-    for job in TAG_JOBS.values():
-        if job.get("state") == "running":
-            return
-    queued = [j for j in TAG_JOBS.values() if j.get("state") == "queued"]
-    if not queued:
-        return
-    nxt = min(queued, key=lambda j: j["seq"])
-    nxt["state"] = "running"
-    t = _threading.Thread(target=_run_tag_job, args=(nxt["id"],), daemon=True)
-    t.start()
-
-
-def _run_tag_job(job_id: str):
-    job = TAG_JOBS.get(job_id)
-    if job is None:
-        return
-    with TAG_LOCK:
-        _tag_job_append(job, f"$ tag {job['rel_path']}")
-        _tag_job_append(job, "Starting enrichment (beets + lyrics pipeline)...")
-        full_path_str = job["full_path"]
+def _ensure_worker_locked():
+    """Spawn the persistent worker if none is alive. Call with TAG_LOCK held."""
+    if _worker_alive_locked():
+        return True
     webapp_dir = str(Path(__file__).resolve().parent)
     try:
         proc = _subprocess.Popen(
-            [_sys.executable, "-u", "-c", TAG_WORKER_SNIPPET, full_path_str],
-            stdout=_subprocess.PIPE, stderr=_subprocess.STDOUT,
+            [_sys.executable, "-u", TAG_WORKER_SCRIPT],
+            stdin=_subprocess.PIPE, stdout=_subprocess.PIPE,
+            stderr=_subprocess.STDOUT,
             text=True, bufsize=1, cwd=webapp_dir,
         )
-    except Exception as e:
-        with TAG_LOCK:
-            _tag_job_append(job, f"ERROR: could not start tagger: {e}")
-            job["state"] = "error"
-            job["ended"] = _time.time()
-            _maybe_start_next_locked()
-        return
-    with TAG_LOCK:
-        job["proc"] = proc
+    except Exception:
+        return False
+    WORKER["proc"] = proc
+    WORKER["warming"] = True
+    WORKER["current"] = None
+    t = _threading.Thread(target=_worker_reader, args=(proc,), daemon=True)
+    t.start()
+    return True
+
+
+def _worker_reader(proc):
+    """Route worker stdout lines to the current job. Runs in a daemon thread."""
     try:
         assert proc.stdout is not None
-        for line in proc.stdout:
+        for raw in proc.stdout:
+            line = raw.rstrip("\n")
             with TAG_LOCK:
-                _tag_job_append(job, line.rstrip("\n"))
-        rc = proc.wait()
-    except Exception as e:
+                if WORKER.get("proc") is not proc:
+                    return  # superseded by a newer worker
+                if line == "WORKER_LOADING":
+                    continue
+                if line == "WORKER_READY":
+                    WORKER["warming"] = False
+                    _dispatch_next_locked()
+                    continue
+                if line.startswith("__RESULT__ "):
+                    job = WORKER.get("current")
+                    try:
+                        res = _json.loads(line[len("__RESULT__ "):])
+                    except Exception:
+                        res = {"ok": False, "error": "bad worker result"}
+                    if job is None:
+                        continue
+                    WORKER["current"] = None
+                    job["ended"] = _time.time()
+                    if res.get("ok"):
+                        job["state"] = "done"
+                        job["returncode"] = 0
+                        if res.get("matched_pass"):
+                            _tag_job_append(job, "[matched_pass] %s" % res["matched_pass"])
+                        if res.get("copied_from"):
+                            _tag_job_append(job, "[copy-back] enriched file saved from %s" % res["copied_from"])
+                        _tag_job_append(job, "Finished successfully. Reload the library to see updates.")
+                    else:
+                        job["state"] = "error"
+                        job["returncode"] = 1
+                        _tag_job_append(job, "ERROR: %s" % res.get("error", "worker failed"))
+                    _dispatch_next_locked()
+                    continue
+                cur = WORKER.get("current")
+                if cur is not None and cur.get("state") == "running":
+                    _tag_job_append(cur, line)
+                else:
+                    # Output with no job attached (e.g. import tracebacks when
+                    # bot.py is missing) — keep for the next job's log.
+                    early = WORKER.setdefault("early", [])
+                    early.append(line)
+                    del early[:max(0, len(early) - 20)]
+    finally:
         with TAG_LOCK:
-            _tag_job_append(job, f"ERROR: {e}")
-            job["state"] = "error"
-            job["ended"] = _time.time()
-            job.pop("proc", None)
-            _maybe_start_next_locked()
+            if WORKER.get("proc") is proc:
+                WORKER["proc"] = None
+                WORKER["warming"] = False
+                cur = WORKER.get("current")
+                WORKER["current"] = None
+                if cur is not None and cur.get("state") == "running":
+                    if cur.get("cancel_requested"):
+                        cur["state"] = "cancelled"
+                        _tag_job_append(cur, "Cancelled by user.")
+                    else:
+                        cur["state"] = "error"
+                        _tag_job_append(cur, "ERROR: tagger worker died unexpectedly.")
+                    cur["ended"] = _time.time()
+                    _dispatch_next_locked()
+
+
+def _dispatch_next_locked():
+    """Send the oldest queued job to the resident worker. Call with lock held."""
+    for job in TAG_JOBS.values():
+        if job.get("state") == "running":
+            return
+    queued = sorted(
+        (j for j in TAG_JOBS.values() if j.get("state") == "queued"),
+        key=lambda j: j["seq"],
+    )
+    if not queued:
         return
-    with TAG_LOCK:
-        job["returncode"] = rc
-        job["ended"] = _time.time()
-        job.pop("proc", None)
-        if job.get("cancel_requested"):
-            job["state"] = "cancelled"
-            _tag_job_append(job, "Cancelled by user.")
-        elif rc == 0:
-            job["state"] = "done"
-            _tag_job_append(job, "Finished successfully. Reload the library to see updates.")
+    if not _worker_alive_locked() or WORKER.get("warming"):
+        if _ensure_worker_locked():
+            nxt = queued[0]
+            if not nxt.get("warm_note"):
+                _tag_job_append(nxt, "Warming up tagger worker (one-time per restart, ~1 min on Pi)...")
+                nxt["warm_note"] = True
         else:
-            job["state"] = "error"
-            _tag_job_append(job, f"Tagger exited with code {rc}.")
-        _maybe_start_next_locked()
+            _tag_job_append(queued[0], "ERROR: could not start tagger worker (tagger_worker.py missing?)")
+            queued[0]["state"] = "error"
+            queued[0]["ended"] = _time.time()
+        return
+    nxt = queued[0]
+    for line in WORKER.pop("early", []):
+        _tag_job_append(nxt, line)
+    nxt["state"] = "running"
+    WORKER["current"] = nxt
+    _tag_job_append(nxt, "$ tag %s" % nxt["rel_path"])
+    try:
+        proc = WORKER["proc"]
+        assert proc is not None and proc.stdin is not None
+        proc.stdin.write(_json.dumps({"id": nxt["id"], "src": nxt["full_path"]}) + "\n")
+        proc.stdin.flush()
+    except Exception as exc:
+        WORKER["proc"] = None
+        WORKER["current"] = None
+        nxt["state"] = "queued"
+        _tag_job_append(nxt, "Worker pipe broke (%s), restarting worker..." % exc)
+        _dispatch_next_locked()
 
 
 def _resolve_music_file(rel_path: str):
@@ -401,7 +425,7 @@ def _start_tag_job():
             "cancel_requested": False,
         }
         position = sum(1 for j in TAG_JOBS.values() if j.get("state") == "queued")
-        _maybe_start_next_locked()
+        _dispatch_next_locked()
         state = TAG_JOBS[job_id]["state"]
     return jsonify({"job_id": job_id, "state": state, "position": position})
 
@@ -472,13 +496,21 @@ def api_tag_cancel():
             _tag_job_append(job, "Cancelled by user (was queued).")
             return jsonify({"job_id": job_id, "state": "cancelled"})
         if state == "running":
+            # Terminating the worker kills the warmed imports too; the next
+            # queued job restarts it (one-time warm-up cost again).
             job["cancel_requested"] = True
-            proc = job.get("proc")
-            if proc is not None:
-                try:
-                    proc.terminate()
-                except Exception as e:
-                    return jsonify({"error": f"Could not stop job: {e}"}), 500
+            if WORKER.get("current") is job:
+                proc = WORKER.get("proc")
+                if proc is not None and proc.poll() is None:
+                    try:
+                        proc.terminate()
+                    except Exception as e:
+                        return jsonify({"error": f"Could not stop job: {e}"}), 500
+            else:
+                job["state"] = "cancelled"
+                job["ended"] = _time.time()
+                _tag_job_append(job, "Cancelled by user.")
+                return jsonify({"job_id": job_id, "state": "cancelled"})
             return jsonify({"job_id": job_id, "state": "running", "cancelling": True})
         return jsonify({"error": f"Job already {state}"}), 400
 
