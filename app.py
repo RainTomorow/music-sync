@@ -12,10 +12,45 @@ app = Flask(__name__)
 # Reject oversized uploads early (cover limit + multipart overhead).
 app.config["MAX_CONTENT_LENGTH"] = MAX_COVER_BYTES + 1024 * 1024
 MUSIC_DIR = Path("/home/pi/Music")
+PER_PAGE = 100
 
-def check_enrichment(path: Path) -> dict:
+def _extract_list_tags(audio, path: Path) -> dict:
+    """Lightweight title/artist/album from an already-opened Mutagen file.
+
+    Reuses the single MutagenFile open from the library scan so search
+    by tags doesn't double disk I/O on a Pi 1.
+    """
+    title = artist = album = ""
     try:
-        audio = MutagenFile(path)
+        if audio is None:
+            return {"title": title, "artist": artist, "album": album}
+        if path.suffix.lower() == ".flac":
+            get = getattr(audio, "get", None)
+            if callable(get):
+                title = str(get("title", [""])[0] or "")
+                artist = str(get("artist", [""])[0] or "")
+                album = str(get("album", [""])[0] or "")
+        elif path.suffix.lower() == ".mp3":
+            tags = getattr(audio, "tags", None)
+            if tags:
+                for key, attr in (("TIT2", "title"), ("TPE1", "artist"), ("TALB", "album")):
+                    frame = tags.get(key)
+                    if frame is not None:
+                        text = getattr(frame, "text", [""])
+                        if text:
+                            if attr == "title":
+                                title = str(text[0] or "")
+                            elif attr == "artist":
+                                artist = str(text[0] or "")
+                            else:
+                                album = str(text[0] or "")
+    except Exception:
+        pass
+    return {"title": title, "artist": artist, "album": album}
+
+def check_enrichment(path: Path, _audio=None) -> dict:
+    try:
+        audio = _audio if _audio is not None else MutagenFile(path)
     except:
         audio = None
     has_art = False
@@ -52,6 +87,16 @@ def check_enrichment(path: Path) -> dict:
 
 @app.route("/")
 def index():
+    import math
+    q = (request.args.get("q") or "").strip()
+    try:
+        page = int(request.args.get("page", 1))
+    except (TypeError, ValueError):
+        page = 1
+    if page < 1:
+        page = 1
+    ql = q.lower()
+
     files = []
     for root, dirs, filenames in os.walk(MUSIC_DIR):
         if ".trash" in root or "_playlists" in root:
@@ -60,15 +105,41 @@ def index():
             if f.lower().endswith((".flac", ".mp3")):
                 path = Path(root) / f
                 try:
-                    status = check_enrichment(path)
+                    # Single Mutagen open per file: status + tags together.
+                    try:
+                        audio = MutagenFile(path)
+                    except Exception:
+                        audio = None
+                    # Reuse audio for enrichment to avoid a second open.
+                    # check_enrichment re-opens; instead inline via same object:
+                    status = check_enrichment(path, audio)
+                    tags = _extract_list_tags(audio, path)
+                    if ql:
+                        hay = " ".join([
+                            f.lower(), tags["title"].lower(),
+                            tags["artist"].lower(), tags["album"].lower(),
+                        ])
+                        if ql not in hay:
+                            continue
                     files.append({
                         "name": f,
                         "rel_path": str(path.relative_to(MUSIC_DIR)),
-                        "status": status
+                        "status": status,
+                        "title": tags["title"],
+                        "artist": tags["artist"],
+                        "album": tags["album"],
                     })
-                except Exception as e:
+                except Exception:
                     pass
-    return render_template("index.html", files=files)
+    files.sort(key=lambda x: x["rel_path"].lower())
+    total = len(files)
+    total_pages = max(1, math.ceil(total / PER_PAGE))
+    if page > total_pages:
+        page = total_pages
+    start = (page - 1) * PER_PAGE
+    page_files = files[start:start + PER_PAGE]
+    return render_template("index.html", files=page_files, q=q, page=page,
+                           total_pages=total_pages, total=total, per_page=PER_PAGE)
 
 @app.route("/api/tags", methods=["GET", "POST"])
 def api_tags():
