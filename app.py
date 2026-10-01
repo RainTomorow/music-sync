@@ -233,6 +233,49 @@ MAX_TAG_LOG_LINES = 500
 MAX_TAG_JOBS = 100
 FINISHED_TAG_STATES = ("done", "error", "cancelled")
 
+# Mirrors tagger.async_tag_file (workspace copy -> pipeline -> copy back),
+# but streams the pipeline's own log_lines + logger output to stdout so the
+# web UI shows a verbose live log. bot.py only configures logging under
+# __main__, so when imported its log.info lines would otherwise be dropped,
+# and tagger.py discards the returned {"log": ...} dict.
+TAG_WORKER_SNIPPET = """
+import sys, asyncio, shutil, logging
+from pathlib import Path
+
+_h = logging.StreamHandler(sys.stdout)
+_h.setFormatter(logging.Formatter("[%(name)s] %(message)s"))
+for _n in ("tagger_bot", "beets"):
+    _lg = logging.getLogger(_n)
+    _lg.addHandler(_h)
+    _lg.setLevel(logging.INFO)
+
+print("Loading tagger (imports can take a while on Pi)...", flush=True)
+from bot import run_tagging_pipeline
+
+async def _main():
+    src = Path(sys.argv[1])
+    work_root = Path.cwd() / "bot_work"
+    incoming = work_root / "incoming"
+    processed = work_root / "processed"
+    if work_root.exists():
+        shutil.rmtree(work_root, ignore_errors=True)
+    incoming.mkdir(parents=True, exist_ok=True)
+    processed.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, incoming / src.name)
+    result = await run_tagging_pipeline(work_root, original_filename=src.name, verbose_all=True)
+    print(result.get("log", ""), flush=True)
+    print("[matched_pass] %s" % (result.get("matched_pass"),), flush=True)
+    out = processed / src.name
+    if out.exists():
+        shutil.copy2(out, src)
+        print("[copy-back] enriched file saved", flush=True)
+    else:
+        print("[warn] pipeline produced no output file; original left untouched", flush=True)
+
+asyncio.run(_main())
+print("DONE", flush=True)
+"""
+
 
 def _tag_job_append(job: dict, line: str):
     lines = job["log"]
@@ -264,17 +307,9 @@ def _run_tag_job(job_id: str):
         _tag_job_append(job, "Starting enrichment (beets + lyrics pipeline)...")
         full_path_str = job["full_path"]
     webapp_dir = str(Path(__file__).resolve().parent)
-    snippet = (
-        "import sys; "
-        "print('Loading tagger (imports can take a while on Pi)...', flush=True); "
-        "from pathlib import Path; "
-        "from tagger import tag_file; "
-        "tag_file(Path(sys.argv[1])); "
-        "print('DONE', flush=True)"
-    )
     try:
         proc = _subprocess.Popen(
-            [_sys.executable, "-u", "-c", snippet, full_path_str],
+            [_sys.executable, "-u", "-c", TAG_WORKER_SNIPPET, full_path_str],
             stdout=_subprocess.PIPE, stderr=_subprocess.STDOUT,
             text=True, bufsize=1, cwd=webapp_dir,
         )
