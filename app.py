@@ -2,10 +2,15 @@ from flask import Flask, render_template, request, jsonify
 import os
 import re
 from pathlib import Path
-from manual_tagger import read_tags, write_tags
+from manual_tagger import (
+    read_tags, write_tags, get_cover, set_cover,
+    validate_and_normalize_cover, make_thumbnail, MAX_COVER_BYTES,
+)
 from mutagen import File as MutagenFile
 
 app = Flask(__name__)
+# Reject oversized uploads early (cover limit + multipart overhead).
+app.config["MAX_CONTENT_LENGTH"] = MAX_COVER_BYTES + 1024 * 1024
 MUSIC_DIR = Path("/home/pi/Music")
 
 def check_enrichment(path: Path) -> dict:
@@ -93,9 +98,8 @@ def edit():
     return render_template("edit.html", path=rel_path)
 
 
-from flask import send_file
+from flask import send_file, make_response
 import io
-from manual_tagger import get_cover, set_cover
 
 @app.route("/api/cover", methods=["GET", "POST"])
 def api_cover():
@@ -111,7 +115,14 @@ def api_cover():
         try:
             cover_data, mime = get_cover(str(full_path))
             if cover_data:
-                return send_file(io.BytesIO(cover_data), mimetype=mime)
+                # ?thumb=1 returns a tiny 64px JPEG for the library list.
+                if request.args.get("thumb") == "1":
+                    cover_data, mime = make_thumbnail(cover_data, mime)
+                resp = make_response(send_file(io.BytesIO(cover_data), mimetype=mime))
+                # Covers are immutable per file content; cache thumbnails briefly
+                # so the library list with hundreds of <img> stays fast.
+                resp.headers["Cache-Control"] = "public, max-age=3600"
+                return resp
             else:
                 return jsonify({"error": "No cover"}), 404
         except Exception as e:
@@ -126,6 +137,11 @@ def api_cover():
             
             image_bytes = file.read()
             mime_type = file.content_type
+            try:
+                image_bytes, mime_type = validate_and_normalize_cover(
+                    image_bytes, mime_type)
+            except ValueError as ve:
+                return jsonify({"error": str(ve)}), 400
             set_cover(str(full_path), image_bytes, mime_type)
             return jsonify({"success": True})
         except Exception as e:

@@ -58,6 +58,131 @@ def write_tags(path: str, data: dict):
 from mutagen.flac import Picture
 from mutagen.id3 import APIC
 
+# --- Canonical album-art constraints (Spotify/Apple/MusicBrainz compatible) ---
+# Square art, JPEG/PNG, 300px min, 3000px max, <=5MB upload, normalized to <=1000px.
+MAX_COVER_BYTES = 5 * 1024 * 1024
+MIN_COVER_DIM = 300
+MAX_COVER_DIM = 3000
+TARGET_COVER_SIZE = 1000  # longest side after normalization
+THUMB_SIZE = 64
+ALLOWED_MIMES = ("image/jpeg", "image/png", "image/webp")
+
+try:
+    from PIL import Image
+    import io as _io
+    HAS_PIL = True
+except ImportError:  # keep Pi1 dashboard working without Pillow
+    HAS_PIL = False
+
+def _sniff_mime(image_bytes: bytes) -> str | None:
+    if image_bytes[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if image_bytes[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if image_bytes[:4] == b"RIFF" and image_bytes[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def validate_and_normalize_cover(image_bytes: bytes, mime_type: str):
+    """Validate upload against canonical constraints, normalize size.
+
+    Returns (normalized_bytes, mime). Raises ValueError on violation.
+    - formats: JPEG/PNG/WebP (WebP converted to JPEG for player compat)
+    - size: <= MAX_COVER_BYTES
+    - dimensions: MIN_COVER_DIM..MAX_COVER_DIM each side (checked if Pillow present)
+    - normalization (Pillow only): center-crop to square, downscale so the
+      longest side <= TARGET_COVER_SIZE, re-encode JPEG q85 / PNG optimized.
+    Without Pillow: only magic-byte + size checks, bytes stored as-is.
+    """
+    if not image_bytes:
+        raise ValueError("Empty image.")
+    if len(image_bytes) > MAX_COVER_BYTES:
+        raise ValueError(
+            f"Image too large ({len(image_bytes) // 1024}KB). Max is "
+            f"{MAX_COVER_BYTES // (1024 * 1024)}MB."
+        )
+
+    claimed = (mime_type or "").split(";")[0].strip().lower()
+    if claimed not in ALLOWED_MIMES:
+        raise ValueError(f"Unsupported type '{claimed}'. Use JPEG, PNG or WebP.")
+
+    sniffed = _sniff_mime(image_bytes)
+    if sniffed is None:
+        raise ValueError("File is not a valid JPEG/PNG/WebP image.")
+    # Trust actual content over the claimed content-type, except allow
+    # browsers that send image/jpg alias.
+    if claimed in ("image/jpg",):
+        claimed = "image/jpeg"
+
+    if not HAS_PIL:
+        # Lightweight fallback for constrained hardware: no resize, keep bytes.
+        return image_bytes, sniffed
+
+    try:
+        img = Image.open(_io.BytesIO(image_bytes))
+        img.verify()
+        img = Image.open(_io.BytesIO(image_bytes))  # reopen after verify()
+    except Exception:
+        raise ValueError("Corrupt or unreadable image.")
+
+    w, h = img.size
+    if w < MIN_COVER_DIM or h < MIN_COVER_DIM:
+        raise ValueError(
+            f"Image too small ({w}x{h}px). Minimum is {MIN_COVER_DIM}x{MIN_COVER_DIM}px."
+        )
+    if w > MAX_COVER_DIM or h > MAX_COVER_DIM:
+        raise ValueError(
+            f"Image too large ({w}x{h}px). Maximum is {MAX_COVER_DIM}x{MAX_COVER_DIM}px."
+        )
+
+    # Center-crop to square (canonical album art is square).
+    if w != h:
+        side = min(w, h)
+        left = (w - side) // 2
+        top = (h - side) // 2
+        img = img.crop((left, top, left + side, top + side))
+
+    if img.size[0] > TARGET_COVER_SIZE:
+        img = img.resize((TARGET_COVER_SIZE, TARGET_COVER_SIZE), Image.LANCZOS)
+
+    has_alpha = img.mode in ("RGBA", "LA")
+    out = _io.BytesIO()
+    if sniffed == "image/png" and has_alpha:
+        img.save(out, format="PNG", optimize=True)
+        return out.getvalue(), "image/png"
+    # JPEG for everything else (incl. WebP -> JPEG for ID3/player compat).
+    if img.mode in ("RGBA", "LA", "P"):
+        bg = Image.new("RGB", img.size, (0, 0, 0))
+        if img.mode == "P":
+            img = img.convert("RGBA")
+        bg.paste(img, mask=img.split()[-1])
+        img = bg
+    else:
+        img = img.convert("RGB")
+    img.save(out, format="JPEG", quality=85, optimize=True)
+    return out.getvalue(), "image/jpeg"
+
+
+def make_thumbnail(image_bytes: bytes, mime: str, size: int = THUMB_SIZE):
+    """Return a small square JPEG thumbnail for list views."""
+    if not HAS_PIL:
+        return image_bytes, mime
+    import io as _io
+    try:
+        img = Image.open(_io.BytesIO(image_bytes))
+        img = img.convert("RGB")
+        w, h = img.size
+        side = min(w, h)
+        img = img.crop(((w - side) // 2, (h - side) // 2,
+                        (w + side) // 2, (h + side) // 2))
+        img = img.resize((size, size), Image.LANCZOS)
+        out = _io.BytesIO()
+        img.save(out, format="JPEG", quality=75, optimize=True)
+        return out.getvalue(), "image/jpeg"
+    except Exception:
+        return image_bytes, mime
+
 def get_cover(path: str):
     if path.lower().endswith('.flac'):
         audio = FLAC(path)
