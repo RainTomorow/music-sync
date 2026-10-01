@@ -207,8 +207,9 @@
                         throw new Error(body.error || ('HTTP ' + status));
                     }
                     const logEl = document.getElementById('tagLog');
+                    const stuck = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 40;
                     logEl.textContent = body.log || '(no output yet)';
-                    logEl.scrollTop = logEl.scrollHeight;
+                    logEl.scrollTop = stuck ? logEl.scrollHeight : logEl.scrollTop;
                     setTagState(body.state);
                     if (body.done) {
                         clearInterval(tagTimer); tagTimer = null;
@@ -373,6 +374,11 @@
             }
 
             const body = document.getElementById('queueBody');
+            // Preserve the expanded log's scroll: stick to bottom only if the
+            // user was already there, otherwise restore their position.
+            const oldPre = body.querySelector('pre.qlog');
+            const stuck = !oldPre || (oldPre.scrollHeight - oldPre.scrollTop - oldPre.clientHeight < 40);
+            const oldTop = oldPre ? oldPre.scrollTop : 0;
             body.innerHTML = '';
             [...data.jobs].reverse().forEach(j => {
                 const wrap = document.createElement('div');
@@ -420,7 +426,7 @@
                     pre.className = 'qlog';
                     pre.textContent = fullLog !== null ? (fullLog || '(no output yet)') : (j.tail || '(no output yet)');
                     wrap.appendChild(pre);
-                    pre.scrollTop = pre.scrollHeight;
+                    pre.scrollTop = stuck ? pre.scrollHeight : Math.min(oldTop, pre.scrollHeight);
                 } else if (j.tail) {
                     const tail = document.createElement('div');
                     tail.className = 'qtail';
