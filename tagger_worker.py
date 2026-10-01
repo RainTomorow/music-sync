@@ -18,12 +18,18 @@ Jobs in, one JSON object per stdin line:
 import asyncio
 import json
 import logging
+import re
 import shutil
 import sys
 import traceback
+import unicodedata
 from pathlib import Path
 
+from mutagen import File as MutagenFile
+
 AUDIO_EXTS = (".flac", ".mp3", ".m4a", ".ogg", ".wav")
+TEXT_FIELDS = ("title", "artist", "album", "albumartist")
+LRC_RE = re.compile(r"\[\d{2}:\d{2}\.\d{2,3}\]")
 
 
 def _emit(msg=""):
@@ -44,8 +50,142 @@ from bot import run_tagging_pipeline  # noqa: E402  (heavy: ~1min on Pi 1)
 _emit("WORKER_READY")
 
 
+def _is_latin_text(value):
+    """True if every letter in the string is Latin script.
+
+    Digits, punctuation, spaces and symbols are script-neutral and allowed.
+    Only letters decide: anything non-Latin (CJK, Cyrillic, Greek, ...) fails.
+    """
+    for ch in value or "":
+        if ch.isalpha():
+            try:
+                name = unicodedata.name(ch)
+            except ValueError:
+                return False
+            if "LATIN" not in name:
+                return False
+    return True
+
+
+def _lyrics_state(path):
+    """(state, chars) with state in none/plain/synced."""
+    try:
+        audio = MutagenFile(path, easy=True)
+        text = ""
+        if audio is not None and "lyrics" in audio:
+            text = str(audio["lyrics"][0] or "")
+        if not text.strip():
+            return "none", 0
+        if LRC_RE.search(text):
+            return "synced", len(text)
+        return "plain", len(text)
+    except Exception:
+        return "unknown", 0
+
+
+def _has_cover(path):
+    try:
+        if path.suffix.lower() == ".flac":
+            from mutagen.flac import FLAC
+            return bool(FLAC(path).pictures)
+        audio = MutagenFile(path)
+        tags = getattr(audio, "tags", None)
+        if not tags:
+            return False
+        if path.suffix.lower() == ".mp3":
+            return any(str(getattr(t, "FrameID", "")).startswith("APIC")
+                       for t in tags.values())
+        return False
+    except Exception:
+        return False
+
+
+def _read_snapshot(path):
+    snap = {"title": "", "artist": "", "album": "", "albumartist": ""}
+    try:
+        audio = MutagenFile(path, easy=True)
+        if audio is not None:
+            for key in snap:
+                try:
+                    vals = audio.get(key)
+                    snap[key] = str(vals[0]) if vals and vals[0] else ""
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    state, chars = _lyrics_state(path)
+    snap["lyrics"] = state
+    snap["lyrics_chars"] = chars
+    snap["cover"] = _has_cover(path)
+    return snap
+
+
+def _latin_guard(src, original):
+    """Revert metadata fields the pipeline set to non-Latin script.
+
+    bot.py is the source of truth and stays untouched; this post-step only
+    restores the file's own pre-pipeline Latin values. Returns action lines.
+    """
+    actions = []
+    try:
+        audio = MutagenFile(src, easy=True)
+        if audio is None:
+            return ["latin-guard: could not open file, skipped"]
+        changed = False
+        for key in TEXT_FIELDS:
+            try:
+                vals = audio.get(key)
+                new = str(vals[0]) if vals and vals[0] else ""
+            except Exception:
+                new = ""
+            old = original.get(key, "")
+            if new == old:
+                continue
+            if not new and old:
+                audio[key] = [old]
+                changed = True
+                actions.append("latin-guard: %s was emptied, restored '%s'" % (key, old))
+            elif new and not _is_latin_text(new):
+                if old and _is_latin_text(old):
+                    audio[key] = [old]
+                    changed = True
+                    actions.append("latin-guard: %s had non-Latin script, restored '%s' (was '%s')" % (key, old, new))
+                else:
+                    actions.append("latin-guard: %s has non-Latin script but no Latin original to restore ('%s' kept)" % (key, new))
+        if changed:
+            audio.save()
+    except Exception as exc:
+        actions.append("latin-guard: failed (%s)" % exc)
+    return actions
+
+
+def _format_changes(name, before, after):
+    lines = ["[changes] %s" % name]
+    for key in TEXT_FIELDS:
+        old, new = before.get(key, ""), after.get(key, "")
+        if old == new:
+            lines.append("  %-6s: '%s' (unchanged)" % (key, old))
+        elif not old:
+            lines.append("  %-6s: (empty) -> '%s' (ADDED)" % (key, new))
+        elif not new:
+            lines.append("  %-6s: '%s' -> (empty) (REMOVED)" % (key, old))
+        else:
+            lines.append("  %-6s: '%s' -> '%s' (CHANGED)" % (key, old, new))
+    for key, label in (("lyrics", "lyrics"), ("cover", "cover")):
+        if key == "lyrics":
+            old = "%s%s" % (before["lyrics"], " (%d chars)" % before["lyrics_chars"] if before["lyrics"] != "none" else "")
+            new = "%s%s" % (after["lyrics"], " (%d chars)" % after["lyrics_chars"] if after["lyrics"] != "none" else "")
+        else:
+            old = "present" if before["cover"] else "missing"
+            new = "present" if after["cover"] else "missing"
+        mark = "(unchanged)" if old == new else ("(ADDED)" if key == "lyrics" and before["lyrics"] == "none" else "(CHANGED)")
+        lines.append("  %-6s: %s -> %s %s" % (label, old, new, mark))
+    return lines
+
+
 async def _process(src_str):
     src = Path(src_str)
+    before = _read_snapshot(src)
     work_root = Path.cwd() / "bot_work"
     incoming = work_root / "incoming"
     processed = work_root / "processed"
@@ -71,6 +211,11 @@ async def _process(src_str):
         _emit("[copy-back] enriched file saved from %s" % copied)
     else:
         _emit("[warn] pipeline produced no output file; original left untouched")
+    for line in _latin_guard(src, before):
+        _emit(line)
+    after = _read_snapshot(src)
+    for line in _format_changes(src.name, before, after):
+        _emit(line)
     return {"matched_pass": result.get("matched_pass"), "copied_from": copied}
 
 
