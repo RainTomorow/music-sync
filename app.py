@@ -218,5 +218,147 @@ def api_cover():
         except Exception as e:
             return jsonify({"error": str(e)}), 500
 
+# --- Live tagger jobs (Run Tagger with streaming status) ---
+import subprocess as _subprocess
+import sys as _sys
+import threading as _threading
+import time as _time
+import uuid as _uuid
+
+TAG_JOBS: dict = {}
+TAG_LOCK = _threading.Lock()
+MAX_TAG_LOG_LINES = 500
+MAX_TAG_JOBS = 20
+
+
+def _tag_job_append(job: dict, line: str):
+    lines = job["log"]
+    lines.append(line)
+    if len(lines) > MAX_TAG_LOG_LINES:
+        del lines[:len(lines) - MAX_TAG_LOG_LINES]
+
+
+def _run_tag_job(job_id: str, rel_path: str, full_path_str: str):
+    job = TAG_JOBS.get(job_id)
+    if job is None:
+        return
+    _tag_job_append(job, f"$ tag {rel_path}")
+    _tag_job_append(job, "Starting enrichment (beets + lyrics pipeline)...")
+    webapp_dir = str(Path(__file__).resolve().parent)
+    snippet = (
+        "import sys; "
+        "print('Loading tagger (imports can take a while on Pi)...', flush=True); "
+        "from pathlib import Path; "
+        "from tagger import tag_file; "
+        "tag_file(Path(sys.argv[1])); "
+        "print('DONE', flush=True)"
+    )
+    try:
+        proc = _subprocess.Popen(
+            [_sys.executable, "-u", "-c", snippet, full_path_str],
+            stdout=_subprocess.PIPE, stderr=_subprocess.STDOUT,
+            text=True, bufsize=1, cwd=webapp_dir,
+        )
+    except Exception as e:
+        with TAG_LOCK:
+            _tag_job_append(job, f"ERROR: could not start tagger: {e}")
+            job["state"] = "error"
+            job["ended"] = _time.time()
+        return
+    try:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            with TAG_LOCK:
+                _tag_job_append(job, line.rstrip("\n"))
+        rc = proc.wait()
+    except Exception as e:
+        with TAG_LOCK:
+            _tag_job_append(job, f"ERROR: {e}")
+            job["state"] = "error"
+            job["ended"] = _time.time()
+        return
+    with TAG_LOCK:
+        job["returncode"] = rc
+        job["ended"] = _time.time()
+        if rc == 0:
+            job["state"] = "done"
+            _tag_job_append(job, "Finished successfully. Reload the library to see updates.")
+        else:
+            job["state"] = "error"
+            _tag_job_append(job, f"Tagger exited with code {rc}.")
+
+
+def _resolve_music_file(rel_path: str):
+    full_path = MUSIC_DIR / rel_path
+    try:
+        resolved = full_path.resolve()
+        resolved.relative_to(MUSIC_DIR.resolve())
+    except Exception:
+        return None
+    if not resolved.exists() or not resolved.is_file():
+        return None
+    if resolved.suffix.lower() not in (".flac", ".mp3"):
+        return None
+    return resolved
+
+
+def _start_tag_job():
+    data = request.get_json(silent=True) or {}
+    rel_path = (data.get("path") or "").strip()
+    if not rel_path:
+        return jsonify({"error": "No path provided"}), 400
+    resolved = _resolve_music_file(rel_path)
+    if resolved is None:
+        return jsonify({"error": "File not found"}), 404
+    with TAG_LOCK:
+        for jid, job in TAG_JOBS.items():
+            if job.get("state") == "running":
+                return jsonify({"error": "A tagging job is already running", "job_id": jid}), 409
+        # Drop oldest finished jobs so the dict can't grow forever.
+        finished = [jid for jid, job in TAG_JOBS.items() if job.get("state") != "running"]
+        while len(TAG_JOBS) >= MAX_TAG_JOBS and finished:
+            TAG_JOBS.pop(finished.pop(0), None)
+        job_id = _uuid.uuid4().hex[:12]
+        TAG_JOBS[job_id] = {
+            "id": job_id, "rel_path": rel_path, "state": "running",
+            "log": [], "returncode": None,
+            "started": _time.time(), "ended": None,
+        }
+    t = _threading.Thread(target=_run_tag_job,
+                          args=(job_id, rel_path, str(resolved)), daemon=True)
+    t.start()
+    return jsonify({"job_id": job_id})
+
+
+@app.route("/api/tag", methods=["POST"])
+def api_tag():
+    return _start_tag_job()
+
+
+@app.route("/tag", methods=["POST"])
+def legacy_tag():
+    # Old dashboard button posted here and got a bare 404.
+    # Forward to the same job starter so cached pages keep working.
+    return _start_tag_job()
+
+
+@app.route("/api/tag/status", methods=["GET"])
+def api_tag_status():
+    job_id = (request.args.get("job_id") or "").strip()
+    if not job_id:
+        return jsonify({"error": "No job_id provided"}), 400
+    with TAG_LOCK:
+        job = TAG_JOBS.get(job_id)
+        if job is None:
+            return jsonify({"error": "Unknown job_id"}), 404
+        snapshot = {
+            "job_id": job["id"], "rel_path": job["rel_path"],
+            "state": job["state"], "log": "\n".join(job["log"]),
+            "returncode": job["returncode"],
+            "done": job["state"] in ("done", "error"),
+        }
+    return jsonify(snapshot)
+
+
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", debug=False, port=5000)
+    app.run(host="0.0.0.0", debug=False, port=5000, threaded=True)

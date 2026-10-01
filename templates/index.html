@@ -22,6 +22,13 @@
         .pager a:hover { background: #3a3a3a; }
         .meta { color: #aaa; font-size: 0.9em; margin-top: 8px; }
         .tagsub { color: #888; font-size: 0.85em; margin-top: 3px; }
+        .status-run { background: #b98a1d; color: black; }
+        .tagmodal { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.7); z-index: 50; align-items: center; justify-content: center; padding: 20px; }
+        .tagmodal.open { display: flex; }
+        .tagdialog { background: #1e1e1e; border: 1px solid #444; border-radius: 8px; max-width: 720px; width: 100%; padding: 16px; }
+        .taghead { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; font-size: 1.1em; }
+        .taglog { background: #0d0d0d; border: 1px solid #333; border-radius: 4px; padding: 10px; max-height: 50vh; overflow-y: auto; white-space: pre-wrap; word-break: break-word; font-size: 0.85em; color: #ddd; margin: 0; }
+        .tagfoot { display: flex; gap: 8px; margin-top: 10px; }
     </style>
 </head>
 <body>
@@ -86,7 +93,7 @@
                 {% endif %}
             </td>
             <td>
-                <button class="btn" onclick="tagFile('{{ f.rel_path }}')">Run Tagger</button>
+                <button class="btn" data-path="{{ f.rel_path }}" onclick="tagFile(this)">Run Tagger</button>
                 <a href="/edit?path={{ f.rel_path | urlencode }}" class="btn" style="text-decoration:none; background:#2a2a2a; color:#fff; border:1px solid #444; margin-left:5px;">Edit</a>
             </td>
         </tr>
@@ -115,19 +122,102 @@
     </div>
     {% endif %}
 
+    <div id="tagModal" class="tagmodal">
+        <div class="tagdialog">
+            <div class="taghead">
+                <strong>Run Tagger</strong>
+                <span id="tagState" class="tag-status">Starting...</span>
+            </div>
+            <div id="tagFile" class="tagsub" style="margin-bottom:8px;"></div>
+            <pre id="tagLog" class="taglog">Waiting for tagger...</pre>
+            <div class="tagfoot">
+                <button id="tagReload" class="btn" style="display:none;" onclick="window.location.reload()">Reload library</button>
+                <button class="btn" style="background:#2a2a2a; color:#fff; border:1px solid #444;" onclick="closeTagModal()">Close</button>
+            </div>
+            <div class="tagsub">Closing keeps the job running on the Pi — reopen via Run Tagger to follow it (one job at a time).</div>
+        </div>
+    </div>
+
     <script>
-        function tagFile(path) {
-            fetch('/tag', {
+        let tagTimer = null;
+        let tagJobId = null;
+
+        function openTagModal(file) {
+            document.getElementById('tagFile').textContent = file;
+            document.getElementById('tagLog').textContent = 'Starting tagger...\n';
+            document.getElementById('tagReload').style.display = 'none';
+            setTagState('running');
+            document.getElementById('tagModal').classList.add('open');
+        }
+
+        function setTagState(state) {
+            const el = document.getElementById('tagState');
+            el.textContent = state === 'running' ? '● Running' : state === 'done' ? '✔ Done' : state === 'error' ? '✖ Error' : state;
+            el.className = 'tag-status ' + (state === 'done' ? 'status-yes' : state === 'error' ? 'status-no' : 'status-run');
+        }
+
+        function closeTagModal() {
+            if (tagTimer) { clearInterval(tagTimer); tagTimer = null; }
+            document.getElementById('tagModal').classList.remove('open');
+        }
+
+        function pollTagStatus() {
+            fetch('/api/tag/status?job_id=' + encodeURIComponent(tagJobId))
+                .then(res => res.json().then(d => ({ status: res.status, body: d })))
+                .then(({ status, body }) => {
+                    if (status !== 200) {
+                        throw new Error(body.error || ('HTTP ' + status));
+                    }
+                    const logEl = document.getElementById('tagLog');
+                    logEl.textContent = body.log || '(no output yet)';
+                    logEl.scrollTop = logEl.scrollHeight;
+                    setTagState(body.state);
+                    if (body.done) {
+                        clearInterval(tagTimer); tagTimer = null;
+                        document.getElementById('tagReload').style.display = '';
+                    }
+                })
+                .catch(err => {
+                    clearInterval(tagTimer); tagTimer = null;
+                    const logEl = document.getElementById('tagLog');
+                    logEl.textContent += '\n[status check failed: ' + err.message + ']';
+                    setTagState('error');
+                });
+        }
+
+        function followTagJob(jobId) {
+            tagJobId = jobId;
+            if (tagTimer) { clearInterval(tagTimer); }
+            pollTagStatus();
+            tagTimer = setInterval(pollTagStatus, 1000);
+        }
+
+        function tagFile(btn) {
+            const path = btn.getAttribute('data-path');
+            openTagModal(path);
+            btn.disabled = true;
+            fetch('/api/tag', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ path: path })
-            }).then(res => res.json()).then(data => {
-                if(data.success) {
-                    alert('Tagging successful!');
-                    window.location.reload();
-                } else {
-                    alert('Error: ' + data.error);
+            }).then(res => res.json().then(d => ({ status: res.status, body: d })))
+            .then(({ status, body }) => {
+                btn.disabled = false;
+                if (status === 409 && body.job_id) {
+                    // One job at a time on the Pi — follow the running one.
+                    document.getElementById('tagLog').textContent =
+                        'Another tagging job is already running. Following its output...\n';
+                    followTagJob(body.job_id);
+                    return;
                 }
+                if (status !== 200 || !body.job_id) {
+                    throw new Error(body.error || ('HTTP ' + status));
+                }
+                followTagJob(body.job_id);
+            }).catch(err => {
+                btn.disabled = false;
+                document.getElementById('tagLog').textContent = 'Could not start tagger: ' + err.message;
+                setTagState('error');
             });
         }
     </script>
