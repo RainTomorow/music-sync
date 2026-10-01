@@ -441,11 +441,6 @@
                         : s >= 60 ? '· clears in ' + Math.floor(s / 60) + 'm' : '· clears soon';
                     wrap.appendChild(exp);
                 }
-                    const tail = document.createElement('div');
-                    tail.className = 'qtail';
-                    tail.textContent = j.tail;
-                    wrap.appendChild(tail);
-                }
                 body.appendChild(wrap);
             });
         }
