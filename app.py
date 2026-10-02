@@ -85,10 +85,33 @@ def check_enrichment(path: Path, _audio=None) -> dict:
         "has_unsynced_lyrics": has_unsynced_lyrics
     }
 
+META_CACHE = {}
+
+def get_file_metadata(path: Path, rel_path: str):
+    try:
+        mtime = path.stat().st_mtime
+    except Exception:
+        mtime = 0
+    cached = META_CACHE.get(rel_path)
+    if cached and cached.get("mtime") == mtime:
+        return cached["status"], cached["tags"]
+    try:
+        audio = MutagenFile(path)
+    except Exception:
+        audio = None
+    status = check_enrichment(path, audio)
+    tags = _extract_list_tags(audio, path)
+    META_CACHE[rel_path] = {"mtime": mtime, "status": status, "tags": tags}
+    return status, tags
+
 @app.route("/")
 def index():
     import math
     q = (request.args.get("q") or "").strip()
+    art_filter = (request.args.get("art") or "").strip().lower()
+    synced_filter = (request.args.get("synced") or "").strip().lower()
+    plain_filter = (request.args.get("plain") or "").strip().lower()
+
     try:
         page = int(request.args.get("page", 1))
     except (TypeError, ValueError):
@@ -97,49 +120,80 @@ def index():
         page = 1
     ql = q.lower()
 
-    files = []
+    # Fast scan: collect file paths without opening mutagen for all 1200+ files
+    raw_files = []
     for root, dirs, filenames in os.walk(MUSIC_DIR):
         if ".trash" in root or "_playlists" in root:
             continue
         for f in filenames:
             if f.lower().endswith((".flac", ".mp3")):
-                path = Path(root) / f
+                p = Path(root) / f
                 try:
-                    # Single Mutagen open per file: status + tags together.
-                    try:
-                        audio = MutagenFile(path)
-                    except Exception:
-                        audio = None
-                    # Reuse audio for enrichment to avoid a second open.
-                    # check_enrichment re-opens; instead inline via same object:
-                    status = check_enrichment(path, audio)
-                    tags = _extract_list_tags(audio, path)
-                    if ql:
-                        hay = " ".join([
-                            f.lower(), tags["title"].lower(),
-                            tags["artist"].lower(), tags["album"].lower(),
-                        ])
-                        if ql not in hay:
-                            continue
-                    files.append({
-                        "name": f,
-                        "rel_path": str(path.relative_to(MUSIC_DIR)),
-                        "status": status,
-                        "title": tags["title"],
-                        "artist": tags["artist"],
-                        "album": tags["album"],
-                    })
+                    rel_p = str(p.relative_to(MUSIC_DIR))
+                    parent_dir = str(p.relative_to(MUSIC_DIR).parent)
+                    raw_files.append({"name": f, "path": p, "rel_path": rel_p, "dir": parent_dir})
                 except Exception:
                     pass
-    files.sort(key=lambda x: x["rel_path"].lower())
-    total = len(files)
+
+    raw_files.sort(key=lambda x: x["rel_path"].lower())
+
+    has_filter = bool(art_filter or synced_filter or plain_filter or ql)
+    if has_filter:
+        matched = []
+        for item in raw_files:
+            rel = item["rel_path"].lower()
+            name = item["name"].lower()
+            status, tags = get_file_metadata(item["path"], item["rel_path"])
+            item["status"] = status
+            item["title"] = tags["title"]
+            item["artist"] = tags["artist"]
+            item["album"] = tags["album"]
+
+            if ql:
+                hay = " ".join([name, rel, tags["title"].lower(), tags["artist"].lower(), tags["album"].lower()])
+                if ql not in hay:
+                    continue
+
+            if art_filter == "yes" and not status["has_art"]:
+                continue
+            if art_filter == "no" and status["has_art"]:
+                continue
+
+            if synced_filter == "yes" and not status["has_synced_lyrics"]:
+                continue
+            if synced_filter == "no" and status["has_synced_lyrics"]:
+                continue
+
+            if plain_filter == "yes" and not status["has_unsynced_lyrics"]:
+                continue
+            if plain_filter == "no" and status["has_unsynced_lyrics"]:
+                continue
+
+            matched.append(item)
+        target_list = matched
+    else:
+        target_list = raw_files
+
+    total = len(target_list)
     total_pages = max(1, math.ceil(total / PER_PAGE))
     if page > total_pages:
         page = total_pages
     start = (page - 1) * PER_PAGE
-    page_files = files[start:start + PER_PAGE]
-    return render_template("index.html", files=page_files, q=q, page=page,
-                           total_pages=total_pages, total=total, per_page=PER_PAGE)
+    page_files = target_list[start:start + PER_PAGE]
+
+    # Only load mutagen for files actually displayed on the current page
+    for item in page_files:
+        if "status" not in item:
+            status, tags = get_file_metadata(item["path"], item["rel_path"])
+            item["status"] = status
+            item["title"] = tags["title"]
+            item["artist"] = tags["artist"]
+            item["album"] = tags["album"]
+
+    return render_template("index.html", files=page_files, q=q,
+                           art_filter=art_filter, synced_filter=synced_filter,
+                           plain_filter=plain_filter,
+                           page=page, total_pages=total_pages, total=total, per_page=PER_PAGE)
 
 @app.route("/api/tags", methods=["GET", "POST"])
 def api_tags():
@@ -548,6 +602,22 @@ def api_tag_cancel():
             return jsonify({"job_id": job_id, "state": "running", "cancelling": True})
         return jsonify({"error": f"Job already {state}"}), 400
 
+
+@app.route("/api/delete", methods=["POST"])
+def api_delete():
+    data = request.get_json(silent=True) or {}
+    rel_path = (data.get("path") or "").strip()
+    if not rel_path:
+        return jsonify({"error": "No path provided"}), 400
+    resolved = _resolve_music_file(rel_path)
+    if resolved is None:
+        return jsonify({"error": "File not found"}), 404
+    try:
+        resolved.unlink()
+        META_CACHE.pop(rel_path, None)
+        return jsonify({"success": True})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", debug=False, port=5000, threaded=True)

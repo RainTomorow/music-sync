@@ -52,9 +52,33 @@
     <h2>Library</h2>
     <form class="searchbar" method="get" action="/">
         <input type="text" name="q" value="{{ q }}" placeholder="Search filename, title, artist, album..." />
-        <button class="btn" type="submit">Search</button>
-        {% if q %}
-        <a href="/" class="btn" style="text-decoration:none; background:#2a2a2a; color:#fff; border:1px solid #444;">Clear</a>
+        <label style="display:inline-flex; align-items:center; gap:4px; font-size:0.9em; margin-left:4px;">
+            Art:
+            <select name="art" style="background:#2a2a2a; color:#fff; border:1px solid #444; padding:6px; border-radius:4px;">
+                <option value="" {% if not art_filter %}selected{% endif %}>All</option>
+                <option value="yes" {% if art_filter == 'yes' %}selected{% endif %}>Yes</option>
+                <option value="no" {% if art_filter == 'no' %}selected{% endif %}>No</option>
+            </select>
+        </label>
+        <label style="display:inline-flex; align-items:center; gap:4px; font-size:0.9em; margin-left:4px;">
+            Synced LRC:
+            <select name="synced" style="background:#2a2a2a; color:#fff; border:1px solid #444; padding:6px; border-radius:4px;">
+                <option value="" {% if not synced_filter %}selected{% endif %}>All</option>
+                <option value="yes" {% if synced_filter == 'yes' %}selected{% endif %}>Yes</option>
+                <option value="no" {% if synced_filter == 'no' %}selected{% endif %}>No</option>
+            </select>
+        </label>
+        <label style="display:inline-flex; align-items:center; gap:4px; font-size:0.9em; margin-left:4px;">
+            Plain LRC:
+            <select name="plain" style="background:#2a2a2a; color:#fff; border:1px solid #444; padding:6px; border-radius:4px;">
+                <option value="" {% if not plain_filter %}selected{% endif %}>All</option>
+                <option value="yes" {% if plain_filter == 'yes' %}selected{% endif %}>Yes</option>
+                <option value="no" {% if plain_filter == 'no' %}selected{% endif %}>No</option>
+            </select>
+        </label>
+        <button class="btn" type="submit">Filter</button>
+        {% if q or art_filter or synced_filter or plain_filter %}
+        <a href="/" class="btn" style="text-decoration:none; background:#2a2a2a; color:#fff; border:1px solid #444;">Reset</a>
         {% endif %}
     </form>
     <div class="meta">
@@ -68,6 +92,7 @@
         <span id="selCount">0 selected</span>
         <button class="btn" id="runSelBtn" onclick="runSelected()">Run Tagger for selected</button>
         <button class="btn" style="background:#2a2a2a; color:#fff; border:1px solid #444;" onclick="clearSelection()">Clear</button>
+        <button class="btn" style="background:#b91d1d; color:#fff; border:1px solid #ff4d4d;" id="delSelBtn" onclick="deleteSelected()">Delete selected</button>
     </div>
     <table>
         <tr>
@@ -79,7 +104,16 @@
             <th>Plain LRC</th>
             <th>Actions</th>
         </tr>
+        {% set ns = namespace(current_dir=None) %}
         {% for f in files %}
+        {% if f.dir != ns.current_dir %}
+        {% set ns.current_dir = f.dir %}
+        <tr style="background: #182818; border-top: 2px solid #1db954; border-bottom: 1px solid #1db954;">
+            <td colspan="7" style="padding: 10px 14px; font-weight: bold; color: #1db954; font-size: 1.15em;">
+                📁 {{ f.dir if f.dir != '.' else 'Root Directory' }}
+            </td>
+        </tr>
+        {% endif %}
         <tr>
             <td><input type="checkbox" class="rowsel" data-path="{{ f.rel_path }}" /></td>
             <td>
@@ -118,6 +152,7 @@
             <td>
                 <button class="btn" data-path="{{ f.rel_path }}" onclick="tagFile(this)">Run Tagger</button>
                 <a href="/edit?path={{ f.rel_path | urlencode }}" class="btn" style="text-decoration:none; background:#2a2a2a; color:#fff; border:1px solid #444; margin-left:5px;">Edit</a>
+                <button class="btn" style="background:#b91d1d; color:#fff; border:1px solid #ff4d4d; margin-left:5px;" data-path="{{ f.rel_path }}" onclick="deleteFile(this)">Delete</button>
             </td>
         </tr>
         {% endfor %}
@@ -126,21 +161,21 @@
     {% if total_pages > 1 %}
     <div class="pager">
         {% if page > 1 %}
-        <a href="/?page={{ page - 1 }}{% if q %}&amp;q={{ q | urlencode }}{% endif %}">← Prev</a>
+        <a href="/?page={{ page - 1 }}{% set filter_params = ("&amp;q=" ~ q|urlencode if q else "") ~ ("&amp;art=" ~ art_filter if art_filter else "") ~ ("&amp;synced=" ~ synced_filter if synced_filter else "") ~ ("&amp;plain=" ~ plain_filter if plain_filter else "") %}{{ filter_params }}">← Prev</a>
         {% endif %}
         {% for p in range(1, total_pages + 1) %}
             {% if p == 1 or p == total_pages or (p >= page - 2 and p <= page + 2) %}
                 {% if p == page %}
                 <span class="cur">{{ p }}</span>
                 {% else %}
-                <a href="/?page={{ p }}{% if q %}&amp;q={{ q | urlencode }}{% endif %}">{{ p }}</a>
+                <a href="/?page={{ p }}{% set filter_params = ("&amp;q=" ~ q|urlencode if q else "") ~ ("&amp;art=" ~ art_filter if art_filter else "") ~ ("&amp;synced=" ~ synced_filter if synced_filter else "") ~ ("&amp;plain=" ~ plain_filter if plain_filter else "") %}{{ filter_params }}">{{ p }}</a>
                 {% endif %}
             {% elif p == 2 or p == total_pages - 1 %}
                 <span>…</span>
             {% endif %}
         {% endfor %}
         {% if page < total_pages %}
-        <a href="/?page={{ page + 1 }}{% if q %}&amp;q={{ q | urlencode }}{% endif %}">Next →</a>
+        <a href="/?page={{ page + 1 }}{% set filter_params = ("&amp;q=" ~ q|urlencode if q else "") ~ ("&amp;art=" ~ art_filter if art_filter else "") ~ ("&amp;synced=" ~ synced_filter if synced_filter else "") ~ ("&amp;plain=" ~ plain_filter if plain_filter else "") %}{{ filter_params }}">Next →</a>
         {% endif %}
     </div>
     {% endif %}
@@ -374,6 +409,11 @@
             }
 
             const body = document.getElementById('queueBody');
+            // If the expanded job's log hasn't changed and job list length is same, don't recreate DOM
+            const curPre = body.querySelector('pre.qlog');
+            if (curPre && fullLog !== null && curPre.getAttribute('data-job') === expandedJob && curPre.textContent === fullLog) {
+                return;
+            }
             // Preserve the expanded log's scroll: stick to bottom only if the
             // user was already there, otherwise restore their position.
             const oldPre = body.querySelector('pre.qlog');
@@ -424,6 +464,7 @@
                 if (expandedJob === j.job_id) {
                     const pre = document.createElement('pre');
                     pre.className = 'qlog';
+                    pre.setAttribute('data-job', j.job_id);
                     pre.textContent = fullLog !== null ? (fullLog || '(no output yet)') : (j.tail || '(no output yet)');
                     wrap.appendChild(pre);
                     pre.scrollTop = stuck ? pre.scrollHeight : Math.min(oldTop, pre.scrollHeight);
@@ -467,6 +508,60 @@
             refreshQueue();
             setInterval(() => { if (!document.hidden) { refreshQueue(); } }, 2500);
         });
+    
+        async function deleteFile(btn) {
+            const path = btn.getAttribute('data-path');
+            if (!confirm('Are you sure you want to permanently delete:\n' + path + '?')) {
+                return;
+            }
+            btn.disabled = true;
+            try {
+                const res = await fetch('/api/delete', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ path: path })
+                });
+                const data = await res.json();
+                if (data.success) {
+                    const row = btn.closest('tr');
+                    row.style.transition = 'opacity 0.3s';
+                    row.style.opacity = '0';
+                    setTimeout(() => row.remove(), 300);
+                } else {
+                    alert('Delete failed: ' + (data.error || 'Unknown error'));
+                    btn.disabled = false;
+                }
+            } catch (e) {
+                alert('Network error: ' + e.message);
+                btn.disabled = false;
+            }
+        }
+
+        async function deleteSelected() {
+            if (selected.size === 0) return;
+            if (!confirm('Are you sure you want to permanently delete all ' + selected.size + ' selected file(s)?')) {
+                return;
+            }
+            const btn = document.getElementById('delSelBtn');
+            btn.disabled = true;
+            const paths = [...selected];
+            let deleted = 0;
+            for (const p of paths) {
+                try {
+                    const res = await fetch('/api/delete', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ path: p })
+                    });
+                    const data = await res.json();
+                    if (data.success) deleted++;
+                } catch (e) {}
+            }
+            selected.clear();
+            saveSel();
+            window.location.reload();
+        }
+
     </script>
 </body>
 </html>
