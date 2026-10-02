@@ -1,8 +1,9 @@
 """Persistent tagger worker: imports the heavy bot.py pipeline once and keeps
 it resident in RAM, then processes jobs from stdin line by line.
 
-This removes the ~1min per-job import penalty on a Pi 1 (aiogram + bot +
-beets imports happen once per Flask restart instead of once per file).
+This removes the per-job import penalty on a Pi 1 (bot + beets imports happen
+once per worker start instead of once per file). The worker exits after
+IDLE_EXIT_SECONDS without jobs to free its RAM; app.py respawns it on demand.
 
 Protocol, UTF-8 lines on stdout (run with ``python3 -u``):
   WORKER_LOADING            - imports starting
@@ -18,12 +19,30 @@ Jobs in, one JSON object per stdin line:
 import asyncio
 import json
 import logging
+import os
+import queue
 import re
 import shutil
 import sys
+import threading
 import traceback
 import unicodedata
 from pathlib import Path
+
+# Pi 1 (single core, ~450MB usable): tagging must never starve Flask, SSH or
+# the Telegram bot. Volunteer this worker and its beets children as the first
+# victims of the OOM killer / earlyoom, so a memory crunch fails one tag job
+# instead of freezing the whole Pi. (CPU/IO priority is set by app.py's
+# nice/ionice launch prefix.)
+try:
+    with open("/proc/self/oom_score_adj", "w") as _f:
+        _f.write("1000")
+except OSError:
+    pass
+
+# Exit when idle so the ~100MB of imported pipeline doesn't sit in RAM between
+# tagging sessions; app.py respawns the worker on the next job.
+IDLE_EXIT_SECONDS = int(os.environ.get("TAGGER_IDLE_EXIT_SECONDS", "600"))
 
 from mutagen import File as MutagenFile
 
@@ -46,7 +65,7 @@ for _name in ("tagger_bot", "beets"):
     _logger.setLevel(logging.INFO)
 
 _emit("WORKER_LOADING")
-from bot import run_tagging_pipeline  # noqa: E402  (heavy: ~1min on Pi 1)
+from bot import run_tagging_pipeline  # noqa: E402  (~7s on Pi 1)
 _emit("WORKER_READY")
 
 
@@ -219,8 +238,23 @@ async def _process(src_str):
     return {"matched_pass": result.get("matched_pass"), "copied_from": copied}
 
 
-def _main():
+def _read_stdin(lines):
     for line in sys.stdin:
+        lines.put(line)
+    lines.put(None)
+
+
+def _main():
+    lines = queue.Queue()
+    threading.Thread(target=_read_stdin, args=(lines,), daemon=True).start()
+    while True:
+        try:
+            line = lines.get(timeout=IDLE_EXIT_SECONDS)
+        except queue.Empty:
+            _emit("WORKER_IDLE_EXIT")
+            return
+        if line is None:
+            return
         line = line.strip()
         if not line:
             continue

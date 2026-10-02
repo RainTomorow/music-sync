@@ -4,10 +4,13 @@ from mutagen import File as MutagenFile
 from mutagen.flac import FLAC
 from mutagen.mp3 import MP3
 from mutagen.id3 import ID3, TIT2, TPE1, TALB, USLT
+from mutagen.mp4 import MP4, MP4Cover
 import mutagen.id3
 
+# iTunes-style atoms used by .m4a files
+MP4_KEYS = {"title": "\xa9nam", "artist": "\xa9ART", "album": "\xa9alb", "lyrics": "\xa9lyr"}
+
 def read_tags(path: str):
-    f = MutagenFile(path)
     res = {
         "title": "",
         "artist": "",
@@ -31,7 +34,14 @@ def read_tags(path: str):
             uslt_frames = [frame for frame in audio.tags.values() if isinstance(frame, USLT)]
             if uslt_frames:
                 res["lyrics"] = uslt_frames[0].text
-    
+    elif path.lower().endswith('.m4a'):
+        audio = MP4(path)
+        if audio.tags:
+            for field, key in MP4_KEYS.items():
+                values = audio.tags.get(key)
+                if values:
+                    res[field] = str(values[0])
+
     return res
 
 def write_tags(path: str, data: dict):
@@ -53,6 +63,13 @@ def write_tags(path: str, data: dict):
         
         audio.tags.delall("USLT")
         audio.tags.add(USLT(encoding=3, lang='eng', desc='', text=data.get("lyrics", "")))
+        audio.save()
+    elif path.lower().endswith('.m4a'):
+        audio = MP4(path)
+        if audio.tags is None:
+            audio.add_tags()
+        for field, key in MP4_KEYS.items():
+            audio.tags[key] = [data.get(field, "")]
         audio.save()
 
 from mutagen.flac import Picture
@@ -171,6 +188,9 @@ def make_thumbnail(image_bytes: bytes, mime: str, size: int = THUMB_SIZE):
     import io as _io
     try:
         img = Image.open(_io.BytesIO(image_bytes))
+        # JPEG only: let libjpeg decode at 1/2..1/8 scale instead of the full
+        # 1000px+ image. Much less CPU and RAM on a Pi 1.
+        img.draft("RGB", (size * 2, size * 2))
         img = img.convert("RGB")
         w, h = img.size
         side = min(w, h)
@@ -194,6 +214,12 @@ def get_cover(path: str):
             for tag in audio.tags.values():
                 if isinstance(tag, APIC):
                     return tag.data, tag.mime
+    elif path.lower().endswith('.m4a'):
+        audio = MP4(path)
+        covers = audio.tags.get("covr") if audio.tags else None
+        if covers:
+            mime = "image/png" if covers[0].imageformat == MP4Cover.FORMAT_PNG else "image/jpeg"
+            return bytes(covers[0]), mime
     return None, None
 
 def set_cover(path: str, image_bytes: bytes, mime_type: str):
@@ -221,4 +247,12 @@ def set_cover(path: str, image_bytes: bytes, mime_type: str):
                 data=image_bytes
             )
         )
+        audio.save()
+    elif path.lower().endswith('.m4a'):
+        # MP4 cover atoms only support JPEG and PNG (WebP is converted to JPEG upstream).
+        audio = MP4(path)
+        if audio.tags is None:
+            audio.add_tags()
+        fmt = MP4Cover.FORMAT_PNG if mime_type == "image/png" else MP4Cover.FORMAT_JPEG
+        audio.tags["covr"] = [MP4Cover(image_bytes, imageformat=fmt)]
         audio.save()

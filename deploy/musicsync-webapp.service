@@ -1,0 +1,17 @@
+[Unit]
+Description=Music Sync web dashboard (Flask) + tagger worker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=pi
+WorkingDirectory=/home/pi/webapp
+ExecStart=/usr/bin/python3 -u app.py
+Restart=on-failure
+RestartSec=10
+# Logs: journalctl -u musicsync-webapp -f
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

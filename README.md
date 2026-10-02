@@ -49,7 +49,7 @@ A comprehensive music synchronization and metadata tagging system designed for a
    tmux new-session -d -s webapp "python3 app.py"
    ```
 
-5. Access the web interface at `http://<pi-ip>:5000`.
+5. Access the web interface at `http://<pi-ip>:4700`.
 
 ## Architecture Notes
 

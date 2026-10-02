@@ -11,8 +11,9 @@
         .tag-status { padding: 2px 5px; border-radius: 3px; font-size: 0.8em; margin-right: 5px; }
         .status-yes { background: #1db954; color: black; }
         .status-no { background: #b91d1d; color: white; }
-        .cover-wrap { width: 48px; height: 48px; border-radius: 4px; overflow: hidden; background: #2a2a2a; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
-        .cover-thumb { width: 48px; height: 48px; object-fit: cover; display: block; }
+        .cover-wrap { position: relative; width: 48px; height: 48px; border-radius: 4px; overflow: hidden; background: #2a2a2a; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+        /* Laid over the placeholder, invisible until loaded: keeps a layout box so loading="lazy" works */
+        .cover-thumb { position: absolute; inset: 0; width: 48px; height: 48px; object-fit: cover; display: block; opacity: 0; }
         .cover-placeholder { width: 48px; height: 48px; display: flex; align-items: center; justify-content: center; font-size: 22px; color: #777; }
         .searchbar { display: flex; gap: 8px; align-items: center; margin-top: 10px; flex-wrap: wrap; }
         .searchbar input[type="text"] { flex: 1; min-width: 240px; padding: 8px 10px; background: #2a2a2a; border: 1px solid #444; color: #fff; border-radius: 4px; }
@@ -118,7 +119,7 @@
             <td><input type="checkbox" class="rowsel" data-path="{{ f.rel_path }}" /></td>
             <td>
                 <div class="cover-wrap">
-                    <img class="cover-thumb" style="display:none;" src="/api/cover?path={{ f.rel_path | urlencode }}&amp;thumb=1" alt="" loading="eager" onerror="this.remove();" onload="this.style.display='block'; this.parentElement.querySelector('.cover-placeholder').style.display='none';" />
+                    <img class="cover-thumb" src="/api/cover?path={{ f.rel_path | urlencode }}&amp;thumb=1" alt="" loading="lazy" onerror="this.remove();" onload="this.style.opacity='1';" />
                     <div class="cover-placeholder">&#127925;</div>
                 </div>
             </td>

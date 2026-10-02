@@ -1,0 +1,5 @@
+# Deployed to the Pi as-is: keep Unix line endings even with core.autocrlf=true
+*.py text eol=lf
+*.sh text eol=lf
+*.service text eol=lf
+*.html text eol=lf

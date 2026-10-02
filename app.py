@@ -1,10 +1,14 @@
 from flask import Flask, render_template, request, jsonify
+import hashlib
+import json
 import os
 import re
+import threading
+import time
 from pathlib import Path
 from manual_tagger import (
     read_tags, write_tags, get_cover, set_cover,
-    validate_and_normalize_cover, make_thumbnail, MAX_COVER_BYTES,
+    validate_and_normalize_cover, make_thumbnail, MAX_COVER_BYTES, _sniff_mime,
 )
 from mutagen import File as MutagenFile
 
@@ -13,6 +17,11 @@ app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = MAX_COVER_BYTES + 1024 * 1024
 MUSIC_DIR = Path("/home/pi/Music")
 PER_PAGE = 100
+AUDIO_EXTS = (".flac", ".mp3", ".m4a")
+LRC_RE = re.compile(r"\[\d{2}:\d{2}\.\d{2,3}\]")
+CACHE_DIR = Path.home() / ".cache" / "musicsync"
+THUMB_DIR = CACHE_DIR / "thumbs"
+META_CACHE_FILE = CACHE_DIR / "meta_cache.json"
 
 def _extract_list_tags(audio, path: Path) -> dict:
     """Lightweight title/artist/album from an already-opened Mutagen file.
@@ -44,6 +53,12 @@ def _extract_list_tags(audio, path: Path) -> dict:
                                 artist = str(text[0] or "")
                             else:
                                 album = str(text[0] or "")
+        elif path.suffix.lower() == ".m4a":
+            tags = getattr(audio, "tags", None)
+            if tags:
+                title = str((tags.get("\xa9nam") or [""])[0])
+                artist = str((tags.get("\xa9ART") or [""])[0])
+                album = str((tags.get("\xa9alb") or [""])[0])
     except Exception:
         pass
     return {"title": title, "artist": artist, "album": album}
@@ -58,7 +73,7 @@ def check_enrichment(path: Path, _audio=None) -> dict:
     has_unsynced_lyrics = False
     
     def contains_lrc_timestamps(text):
-        return bool(re.search(r"\[\d{2}:\d{2}\.\d{2,3}\]", str(text)))
+        return bool(LRC_RE.search(str(text)))
     
     if audio:
         if path.suffix.lower() == ".flac":
@@ -79,13 +94,43 @@ def check_enrichment(path: Path, _audio=None) -> dict:
                         has_synced_lyrics = True
                     elif getattr(frame, "FrameID", "").startswith("USLT"):
                         has_unsynced_lyrics = True
+        elif path.suffix.lower() == ".m4a":
+            if audio.tags:
+                has_art = bool(audio.tags.get("covr"))
+                for v in audio.tags.get("\xa9lyr") or []:
+                    if contains_lrc_timestamps(v):
+                        has_synced_lyrics = True
+                    elif str(v).strip():
+                        has_unsynced_lyrics = True
     return {
         "has_art": has_art,
         "has_synced_lyrics": has_synced_lyrics,
         "has_unsynced_lyrics": has_unsynced_lyrics
     }
 
+# Persisted to disk so a reboot doesn't mean re-opening all 1200+ files with
+# Mutagen on the first search (minutes of 100% CPU on a Pi 1).
 META_CACHE = {}
+META_CACHE_SAVE_INTERVAL = 30
+_meta_state = {"dirty": False, "saved_at": 0.0}
+try:
+    META_CACHE.update(json.loads(META_CACHE_FILE.read_text(encoding="utf-8")))
+except Exception:
+    pass
+
+def _save_meta_cache_if_dirty(force=False):
+    now = time.time()
+    if not _meta_state["dirty"] or (not force and now - _meta_state["saved_at"] < META_CACHE_SAVE_INTERVAL):
+        return
+    _meta_state["dirty"] = False
+    _meta_state["saved_at"] = now
+    try:
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = META_CACHE_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(dict(META_CACHE)), encoding="utf-8")
+        tmp.replace(META_CACHE_FILE)
+    except Exception:
+        _meta_state["dirty"] = True
 
 def get_file_metadata(path: Path, rel_path: str):
     try:
@@ -102,7 +147,36 @@ def get_file_metadata(path: Path, rel_path: str):
     status = check_enrichment(path, audio)
     tags = _extract_list_tags(audio, path)
     META_CACHE[rel_path] = {"mtime": mtime, "status": status, "tags": tags}
+    _meta_state["dirty"] = True
     return status, tags
+
+# The library file list is reused for a short while instead of walking every
+# folder on each page view; deletes invalidate it immediately.
+SCAN_TTL_SECONDS = 30
+_scan_cache = {"at": 0.0, "files": None}
+
+def _scan_library():
+    now = time.time()
+    if _scan_cache["files"] is not None and now - _scan_cache["at"] < SCAN_TTL_SECONDS:
+        return _scan_cache["files"]
+    files = []
+    for root, dirs, filenames in os.walk(MUSIC_DIR):
+        # Prune instead of walking into them: .trash, .thumbnails, _playlists
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d != "_playlists"]
+        for f in filenames:
+            if f.lower().endswith(AUDIO_EXTS):
+                p = Path(root) / f
+                try:
+                    rel = p.relative_to(MUSIC_DIR)
+                    files.append({"name": f, "path": p, "rel_path": str(rel), "dir": str(rel.parent)})
+                except Exception:
+                    pass
+    files.sort(key=lambda x: x["rel_path"].lower())
+    _scan_cache.update(at=now, files=files)
+    return files
+
+def _invalidate_scan():
+    _scan_cache["files"] = None
 
 @app.route("/")
 def index():
@@ -120,22 +194,9 @@ def index():
         page = 1
     ql = q.lower()
 
-    # Fast scan: collect file paths without opening mutagen for all 1200+ files
-    raw_files = []
-    for root, dirs, filenames in os.walk(MUSIC_DIR):
-        if ".trash" in root or "_playlists" in root:
-            continue
-        for f in filenames:
-            if f.lower().endswith((".flac", ".mp3")):
-                p = Path(root) / f
-                try:
-                    rel_p = str(p.relative_to(MUSIC_DIR))
-                    parent_dir = str(p.relative_to(MUSIC_DIR).parent)
-                    raw_files.append({"name": f, "path": p, "rel_path": rel_p, "dir": parent_dir})
-                except Exception:
-                    pass
-
-    raw_files.sort(key=lambda x: x["rel_path"].lower())
+    # Fast scan: collect file paths without opening mutagen for all 1200+ files.
+    # Copies, because the loop below annotates items per request.
+    raw_files = [dict(item) for item in _scan_library()]
 
     has_filter = bool(art_filter or synced_filter or plain_filter or ql)
     if has_filter:
@@ -190,6 +251,7 @@ def index():
             item["artist"] = tags["artist"]
             item["album"] = tags["album"]
 
+    _save_meta_cache_if_dirty()
     return render_template("index.html", files=page_files, q=q,
                            art_filter=art_filter, synced_filter=synced_filter,
                            plain_filter=plain_filter,
@@ -201,8 +263,9 @@ def api_tags():
     if not rel_path:
         return jsonify({"error": "No path provided"}), 400
     
-    full_path = MUSIC_DIR / rel_path
-    if not full_path.exists():
+    # Only audio files inside MUSIC_DIR (blocks ../ traversal to other files).
+    full_path = _resolve_music_file(rel_path)
+    if full_path is None:
          return jsonify({"error": "File not found"}), 404
 
     if request.method == "GET":
@@ -226,23 +289,60 @@ def edit():
 from flask import send_file, make_response
 import io
 
+# Library thumbnails are cached on disk, keyed by path + mtime + size (so a new
+# cover or retag naturally misses). b"" marks "no cover" so those files aren't
+# re-parsed on every page view either.
+_THUMB_LOCK = threading.Lock()
+
+def _cached_thumbnail(full_path: Path, rel_path: str) -> bytes:
+    st = full_path.stat()
+    key = hashlib.sha1(f"{rel_path}|{st.st_mtime_ns}|{st.st_size}".encode("utf-8")).hexdigest()
+    cache_file = THUMB_DIR / (key + ".jpg")
+    try:
+        return cache_file.read_bytes()
+    except FileNotFoundError:
+        pass
+    # One at a time: a page load fires ~100 of these, and parallel PIL decodes
+    # of full-size covers can exhaust the Pi 1's RAM.
+    with _THUMB_LOCK:
+        try:
+            return cache_file.read_bytes()
+        except FileNotFoundError:
+            pass
+        cover_data, mime = get_cover(str(full_path))
+        thumb = make_thumbnail(cover_data, mime)[0] if cover_data else b""
+        try:
+            THUMB_DIR.mkdir(parents=True, exist_ok=True)
+            tmp = cache_file.with_suffix(".tmp")
+            tmp.write_bytes(thumb)
+            tmp.replace(cache_file)
+        except OSError:
+            pass
+        return thumb
+
 @app.route("/api/cover", methods=["GET", "POST"])
 def api_cover():
     rel_path = request.args.get("path")
     if not rel_path:
         return jsonify({"error": "No path provided"}), 400
     
-    full_path = MUSIC_DIR / rel_path
-    if not full_path.exists():
+    # Only audio files inside MUSIC_DIR (blocks ../ traversal to other files).
+    full_path = _resolve_music_file(rel_path)
+    if full_path is None:
          return jsonify({"error": "File not found"}), 404
 
     if request.method == "GET":
         try:
+            # ?thumb=1 returns a tiny 64px JPEG for the library list.
+            if request.args.get("thumb") == "1":
+                thumb = _cached_thumbnail(full_path, rel_path)
+                if not thumb:
+                    return jsonify({"error": "No cover"}), 404
+                resp = make_response(send_file(io.BytesIO(thumb), mimetype=_sniff_mime(thumb) or "image/jpeg"))
+                resp.headers["Cache-Control"] = "public, max-age=3600"
+                return resp
             cover_data, mime = get_cover(str(full_path))
             if cover_data:
-                # ?thumb=1 returns a tiny 64px JPEG for the library list.
-                if request.args.get("thumb") == "1":
-                    cover_data, mime = make_thumbnail(cover_data, mime)
                 resp = make_response(send_file(io.BytesIO(cover_data), mimetype=mime))
                 # Covers are immutable per file content; cache thumbnails briefly
                 # so the library list with hundreds of <img> stays fast.
@@ -303,7 +403,16 @@ except Exception:
 TAG_WORKER_SCRIPT = str(Path(__file__).resolve().parent / "tagger_worker.py")
 
 # Supervisor state for the single persistent worker process.
-WORKER: dict = {"proc": None, "warming": False, "current": None, "early": []}
+WORKER: dict = {"proc": None, "warming": False, "current": None, "early": [], "idle_exit": False}
+
+# Lowest CPU + idle IO priority for the worker and its beets children, so a
+# tag job on the Pi 1's single core can't starve Flask, SSH or the bot.
+import shutil as _shutil
+_LOW_PRIORITY_PREFIX = []
+if _shutil.which("nice"):
+    _LOW_PRIORITY_PREFIX += ["nice", "-n", "19"]
+if _shutil.which("ionice"):
+    _LOW_PRIORITY_PREFIX += ["ionice", "-c", "3"]
 
 def _worker_alive_locked():
     proc = WORKER.get("proc")
@@ -335,7 +444,7 @@ def _ensure_worker_locked():
     webapp_dir = str(Path(__file__).resolve().parent)
     try:
         proc = _subprocess.Popen(
-            [_sys.executable, "-u", TAG_WORKER_SCRIPT],
+            _LOW_PRIORITY_PREFIX + [_sys.executable, "-u", TAG_WORKER_SCRIPT],
             stdin=_subprocess.PIPE, stdout=_subprocess.PIPE,
             stderr=_subprocess.STDOUT,
             text=True, bufsize=1, cwd=webapp_dir,
@@ -345,6 +454,7 @@ def _ensure_worker_locked():
     WORKER["proc"] = proc
     WORKER["warming"] = True
     WORKER["current"] = None
+    WORKER["idle_exit"] = False
     t = _threading.Thread(target=_worker_reader, args=(proc,), daemon=True)
     t.start()
     return True
@@ -360,6 +470,10 @@ def _worker_reader(proc):
                 if WORKER.get("proc") is not proc:
                     return  # superseded by a newer worker
                 if line == "WORKER_LOADING":
+                    continue
+                if line == "WORKER_IDLE_EXIT":
+                    # Worker frees its RAM after sitting idle; respawned on demand.
+                    WORKER["idle_exit"] = True
                     continue
                 if line == "WORKER_READY":
                     WORKER["warming"] = False
@@ -411,10 +525,15 @@ def _worker_reader(proc):
                     if cur.get("cancel_requested"):
                         cur["state"] = "cancelled"
                         _tag_job_append(cur, "Cancelled by user.")
+                    elif WORKER.get("idle_exit"):
+                        # Job was sent just as the idle worker exited: retry on a fresh one.
+                        cur["state"] = "queued"
+                        cur["warm_note"] = False
                     else:
                         cur["state"] = "error"
                         _tag_job_append(cur, "ERROR: tagger worker died unexpectedly.")
-                    cur["ended"] = _time.time()
+                    if cur["state"] != "queued":
+                        cur["ended"] = _time.time()
                     _dispatch_next_locked()
 
 
@@ -433,7 +552,7 @@ def _dispatch_next_locked():
         if _ensure_worker_locked():
             nxt = queued[0]
             if not nxt.get("warm_note"):
-                _tag_job_append(nxt, "Warming up tagger worker (one-time per restart, ~1 min on Pi)...")
+                _tag_job_append(nxt, "Starting tagger worker (~10 s on Pi)...")
                 nxt["warm_note"] = True
         else:
             _tag_job_append(queued[0], "ERROR: could not start tagger worker (tagger_worker.py missing?)")
@@ -468,7 +587,7 @@ def _resolve_music_file(rel_path: str):
         return None
     if not resolved.exists() or not resolved.is_file():
         return None
-    if resolved.suffix.lower() not in (".flac", ".mp3"):
+    if resolved.suffix.lower() not in AUDIO_EXTS:
         return None
     return resolved
 
@@ -615,9 +734,11 @@ def api_delete():
     try:
         resolved.unlink()
         META_CACHE.pop(rel_path, None)
+        _meta_state["dirty"] = True
+        _invalidate_scan()
         return jsonify({"success": True})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", debug=False, port=5000, threaded=True)
+    app.run(host="0.0.0.0", debug=False, port=4700, threaded=True)

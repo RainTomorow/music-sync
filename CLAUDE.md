@@ -1,0 +1,113 @@
+# CLAUDE.md - Music Sync Project Guide
+
+## Overview
+
+This project is a hybrid home-cloud music synchronization and tagging ecosystem designed to bridge a resource-constrained home server (Raspberry Pi 1) and mobile devices (Android).
+
+The ecosystem consists of two core components:
+1. **Server & Web App (`/home/pi/webapp` on Raspberry Pi)**: A lightweight Python Flask dashboard and tagging engine providing library exploration, album art previews/uploads, manual tag editing, folder grouping, metadata filters, track deletion, and background metadata enrichment.
+2. **Android Sync Client (`android-app/`)**: A native Android app (Kotlin + Jetpack Compose) running an SFTP background service that provides two-way synchronization (`Push`, `Pull`, `Merge`), atomic transfers, conflict resolution with rich comparisons, and dynamic playlist translation.
+
+---
+
+## 🍓 Raspberry Pi Architecture & Deployment
+
+### Hardware & Environment
+- **Device**: Raspberry Pi 1 (700MHz single-core ARM, ~512MB RAM).
+- **IP Address**: `<pi-ip>`
+- **SSH User**: `pi` | **Port**: `22`
+- **Music Storage Directory**: `/home/pi/Music`
+- **Web App Directory**: `/home/pi/webapp`
+- **Web GUI Port**: `4700` (`http://<pi-ip>:4700`)
+
+### Server Files & Web Features (`/home/pi/webapp`)
+- `app.py`: Flask web dashboard server. Must run with `debug=False, threaded=True`.
+  - **Lazy Scanning & Pagination**: Quickly scans file paths on startup/refresh without opening audio files. It paginates *first* and only runs Mutagen tag extraction on the 100 items visible on the current page, avoiding long CPU hangs on a 1,200+ file library.
+  - **In-Memory Metadata Caching (`META_CACHE`)**: Caches track status and ID3/Vorbis tags in RAM keyed by relative path and `mtime`. Subsequent page views and searches load in ~0.05 seconds.
+  - **Filtering API**: Supports multi-criteria query parameters: `art` (`yes`/`no`), `synced` (`yes`/`no`), `plain` (`yes`/`no`), and full-text search `q`.
+  - **Track Deletion (`/api/delete`)**: Permanently unlinks the specified audio file from `/home/pi/Music` and purges its entry from `META_CACHE`.
+- `manual_tagger.py`: Mutagen-based tag reader/writer for FLAC (Vorbis Comments) and MP3 (ID3v2). Handles embedded album cover art extraction, validation, and resizing.
+- `tagger_worker.py`: Persistent background worker process that imports heavy dependencies (Beets, LRCLib) once and stays in RAM to avoid per-task import overhead on Pi 1.
+- `templates/index.html`:
+  - **Folder Section Headers**: Displays dynamic banners (`📁 Folder Name` or `📁 Root Directory`) grouping music by directory.
+  - **Filter Controls**: Dropdowns for Album Art, Synced LRC, and Plain LRC with pagination parameter retention (`&art=...&synced=...`).
+  - **Delete Controls**: Single red **Delete** button per track (with confirmation) and a **Delete selected** bulk button.
+  - **Stable Tagger Queue**: Fixed log viewer that freezes DOM updates when logs are static, preventing the scrollbar from jumping back to the top.
+- `templates/edit.html`: Manual metadata and album cover art editor.
+
+### Managing the Server
+```bash
+# Connect via SSH
+ssh pi@<pi-ip>
+
+# Start/Restart server inside tmux
+tmux kill-session -t webapp 2>/dev/null
+cd /home/pi/webapp
+tmux new-session -d -s webapp "bash"
+tmux send-keys -t webapp "python3 app.py" Enter
+
+# View live server logs
+tmux attach -t webapp
+```
+
+> [!CAUTION]
+> **Pi 1 Constraints**: Do not run CPU-intensive tasks (such as deep `flac -t` decodes or heavy `ffmpeg` runs) on the Pi while the web app is running. Maxing the single core to 100% starves Flask and causes `ERR_CONNECTION_REFUSED`.
+
+---
+
+## 📱 Android Client (`android-app/`)
+
+### Tech Stack
+- **Language**: Kotlin
+- **UI**: Jetpack Compose, Material 3
+- **Networking/SFTP**: SSHJ (`net.schmizz.sshj`) + BouncyCastle
+- **Storage**: Storage Access Framework (SAF / `DocumentFile`) for SD cards, standard `java.io.File` for internal storage.
+- **Git Repository**: `android-app/` has its own Git remote (`origin main` pointing to `https://github.com/RainTomorow/music-sync-app.git`).
+- **CI/CD**: GitHub Actions automatically builds the debug APK on every push to `main`.
+
+### Key Components
+- `MainActivity.kt`:
+  - Request permissions (`MANAGE_APP_ALL_FILES_ACCESS_PERMISSION`, Notification, SAF tree picker).
+  - Main controls (`PUSH TO PI`, `PULL FROM PI`, `MERGE`).
+  - `ConflictScreen`:
+    - **Batch Actions**: Quick-toggle buttons for **All Local** and **All Remote** resolution.
+    - **Side-by-Side Metadata Cards**: Displays file sizes in MB/KB and exact bytes (e.g. `16.41 MB (17211535 B)`), formatted modification dates (`YYYY-MM-DD HH:mm`), and dynamic **(Newer)** badges on the most recently modified copy.
+    - **Unselected Counter**: Shows how many conflict items remain unselected before allowing continuation.
+- `SyncEngine.kt`:
+  - **Atomic Transfers**: Uploads and downloads write to a `.tmp` file first, only renaming to the final file when 100% complete. Prevents partial/corrupted files from poisoning timestamps.
+  - **Remote Directories**: Created with `sftp.mkdirs` (no shell exec), cached per sync.
+  - **Sync Manifest**: After each successful sync, `filesDir/sync_manifest_<internal|sd_hash>.tsv` records each file's time/size on both sides. Decision logic is in `SyncPlanner.kt` (pure, unit-tested in `app/src/test`). It enables:
+    - **Deletions**: deleted on one side since the last sync → removed on the other after a **Confirm Deletions** screen. Pi deletions move to `Music/.trash` (hidden by the web app). A file edited on the other side is restored, never deleted.
+    - **Moves/renames**: same size + mtime under a new path → SFTP/File rename instead of re-transfer (Pi-side moves fall back to download + delete on SAF).
+    - **One-sided edits**: MERGE uploads/downloads files changed on only one side; only files changed on both sides are conflicts.
+    - **Safety**: sync aborts if either side scans empty while the manifest lists files (unmounted SD / revoked permission). No manifest (first sync after install) means nothing is ever deleted.
+  - **Ignored Files**: names starting with `.` (`.trash`, `.nomedia`) and `*.tmp` leftovers are never synced.
+  - **Playlist Auto-Translation (`.m3u`/`.m3u8`)**:
+    - **Upload**: Strips absolute device paths (`/storage/...`), saving clean relative paths on the Pi.
+    - **Download**: Prepends the active local storage root (Internal storage or SD card) to each track line.
+    - Playlist conflict checking ignores file size differences and compares only timestamps to prevent path translation length differences from triggering false conflicts.
+- `SyncService.kt`: Foreground Service with low-priority notification channel, progress reporting, and a tap-to-open `PendingIntent`.
+- `SyncState.kt`: Shared `MutableStateFlow` singletons (`isSyncing`, `logs`, `progress`, `pendingConflicts`, `resolvedConflicts`).
+
+### Building the Android App
+- Push to GitHub Actions:
+  ```bash
+  cd android-app
+  git add .
+  git commit -m "Description of change"
+  git push origin main
+  ```
+- Or build locally via Gradle:
+  ```bash
+  cd android-app
+  ./gradlew assembleDebug
+  ```
+
+---
+
+## Development & Debugging Tips
+
+1. **Powershell Execution**: When running commands in Windows PowerShell, avoid bash-style chaining (`&&`) or nested double-quotes. Use semicolons or write dedicated python helper scripts.
+2. **Sub-repo Git Structure**: Remember that `android-app/` has its own `.git` directory. Commits for the Android app must be made and pushed from inside `android-app/`.
+3. **M3U Drift & Differences**: Keep in mind that SD cards often use FAT32 / exFAT which rounds modification timestamps to 2-second intervals. `kotlin.math.abs(localTime - remoteTime) > 2L` is required to avoid perpetual sync loops.
+4. **Relative Path Consistency**: Both local and remote file paths are stored and resolved relative to their respective `Music/` root directories (e.g. `Rock/song.flac`). Stray files in the root folder will be tracked as root files, not subfolder files.
