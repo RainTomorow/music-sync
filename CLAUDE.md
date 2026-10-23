@@ -105,6 +105,15 @@ tmux attach -t webapp
 
 ---
 
+## 🪟 Windows Client (`windows-app/`)
+
+- **Go** port of the Android sync app; single `MusicSync.exe`; UI opens as an Edge `--inprivate --app` window (falls back to the default browser); the app exits on the page's `pagehide` beacon (`/api/bye`) or after 3 idle minutes. Never use `--user-data-dir`: Edge silently signs that profile into the user's Microsoft account. Don't add embedded-browser libs like go-webview2: its in-memory DLL loader (go-winloader) made Defender flag the exe as Wacatac!ml. Own Git repo: `https://github.com/RainTomorow/music-sync-windows` (private).
+- **No local Go toolchain**: GitHub Actions (`windows-latest`) runs `go mod tidy`, `go vet`, `go test`, build, then updates the `latest` release → download: `https://github.com/RainTomorow/music-sync-windows/releases/download/latest/MusicSync.exe`.
+- `planner.go` mirrors `SyncPlanner.kt` (same tests) — change both together. Auth = SSH key + `known_hosts` check (no passwords). Settings/manifests/log in `%APPDATA%\MusicSync\`. Deletions go to `.trash` on both sides. `SD Playlists` is ignored by default.
+- UI is `web/index.html` served from `127.0.0.1:<random>` with a per-launch token (`server.go`).
+
+---
+
 ## Development & Debugging Tips
 
 1. **Powershell Execution**: When running commands in Windows PowerShell, avoid bash-style chaining (`&&`) or nested double-quotes. Use semicolons or write dedicated python helper scripts.

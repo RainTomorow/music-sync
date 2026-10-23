@@ -1,0 +1,6 @@
+[submodule "android-app"]
+	path = android-app
+	url = https://github.com/RainTomorow/music-sync-app.git
+[submodule "windows-app"]
+	path = windows-app
+	url = https://github.com/RainTomorow/music-sync-windows.git
