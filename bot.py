@@ -9,7 +9,6 @@ import sys
 import textwrap
 import time
 import uuid
-from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
 
@@ -21,10 +20,14 @@ from mutagen.flac import FLAC, Picture
 from mutagen.id3 import APIC, ID3, ID3NoHeaderError, USLT
 from PIL import Image
 
+import lyrics
+from lyrics import artist_similarity, compact, fold, title_similarity
+from manual_tagger import check_enrichment, duration_seconds
+
 Image.MAX_IMAGE_PIXELS = 25_000_000  # Protection against image decompression bombs
 
-# import netease_lyrics
-# import qqmusic_lyrics
+# Shared keep-alive session (one TLS handshake per host on the Pi 1).
+http = lyrics.session
 
 EasyMP4Tags.RegisterTextKey("lyrics", "\xa9lyr")
 
@@ -137,10 +140,18 @@ def _pick_best_locale(aliases: list[dict]) -> str | None:
             latin_names.append(name)
     return (en_names[0] if en_names else latin_names[0] if latin_names else None)
 
+MB_HEADERS = {"User-Agent": "TaggerBot/20.0 (+https://github.com/RainTomorow/music-sync)",
+              "Accept": "application/json"}
+
+
+def _lucene(text: str) -> str:
+    """Escape a value for use inside a quoted MusicBrainz (Lucene) phrase."""
+    return (text or "").replace("\\", "\\\\").replace('"', '\\"')
+
+
 def _mb_get(url: str, params: dict) -> requests.Response:
-    headers = {"User-Agent": "TaggerBot/20.0", "Accept": "application/json"}
     for _ in range(3):
-        r = requests.get(url, params=params, headers=headers, timeout=3)
+        r = http().get(url, params=params, headers=MB_HEADERS, timeout=10)
         if r.status_code == 503:
             time.sleep(2.0)
             continue
@@ -168,7 +179,7 @@ def romanize_metadata(artist: str, title: str, album: str, albumartist: str = No
         if not recordings:
             r = _mb_get(
                 "https://musicbrainz.org/ws/2/recording/",
-                params={"query": f'artist:"{artist}" AND recording:"{title}"', "fmt": "json", "limit": 5}
+                params={"query": f'artist:"{_lucene(artist)}" AND recording:"{_lucene(title)}"', "fmt": "json", "limit": 5}
             )
             if r.status_code == 200:
                 for rec in r.json().get("recordings", []):
@@ -229,7 +240,7 @@ def romanize_metadata(artist: str, title: str, album: str, albumartist: str = No
         if _has_cjk(albumartist):
             r4 = _mb_get(
                 "https://musicbrainz.org/ws/2/artist/",
-                params={"query": f'"{albumartist}"', "fmt": "json", "limit": 3}
+                params={"query": f'"{_lucene(albumartist)}"', "fmt": "json", "limit": 3}
             )
             if r4.status_code == 200:
                 for ar in r4.json().get("artists", []):
@@ -252,54 +263,6 @@ def romanize_metadata(artist: str, title: str, album: str, albumartist: str = No
     except Exception as e:
         log.warning(f"Romanization failed: {e}")
     return result
-
-def _contains_lrc_timestamps(text: str) -> bool:
-    if not text: return False
-    # Reject common instrumental/pure music placeholders
-    text_lower = text.lower()
-    if "纯音乐" in text_lower or "instrumental" in text_lower or "pure music" in text_lower:
-        return False
-    return bool(re.search(r"\[\d{2}:\d{2}\.\d{2,3}\]", text))
-
-def _title_matches(query: str, result: str) -> bool:
-    import re
-    def normalize(text):
-        if not text: return ""
-        text = re.sub(r'[\(\[].*?[\)\]]', '', text)
-        text = re.sub(r'[^a-zA-Z0-9\u4e00-\u9fff]', '', text)
-        return text.lower()
-    
-    q_norm = normalize(query)
-    r_norm = normalize(result)
-    
-    if not q_norm or not r_norm:
-        return False
-    
-    return q_norm == r_norm or r_norm.startswith(q_norm) or q_norm.startswith(r_norm)
-
-def _artist_matches(query: str, result: str) -> bool:
-    if not query or not result: return False
-    import re
-    def normalize_artist(text):
-        text = text.lower()
-        for word in [' and ', ' & ', ' ft. ', ' feat. ', ' featuring ', ' vs ', ' with ', ' / ', ',', '、']:
-            text = text.replace(word, ' ')
-        text = re.sub(r'[^a-z0-9\u4e00-\u9fff\s]', '', text)
-        return set(text.split())
-    
-    q_words = normalize_artist(query)
-    r_words = normalize_artist(result)
-    
-    if not q_words or not r_words:
-        return False
-        
-    return bool(q_words & r_words)
-
-def fetch_netease_synced_lyrics(artist: str, title: str) -> str | None:
-    return None
-
-def fetch_qqmusic_synced_lyrics(artist: str, title: str) -> str | None:
-    return None
 
 def resize_image_bytes(img_bytes: bytes, max_size: int = 600) -> bytes:
     try:
@@ -337,7 +300,8 @@ def embed_cover_art(audio_path: Path, image_data: bytes, mime: str):
         audio.save()
 
 def _normalize(s: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "", s.lower())
+    # Letters/digits of every script: an ASCII-only filter turned Cyrillic/CJK names into ""
+    return compact(s)
 
 def clean_album_name(name: str) -> str:
     name = re.sub(r'(?i)[\(\[].*?(remaster|deluxe|expanded|bonus|special|edition|version|anniversary|original|movie|soundtrack|sound track|ost|live).*?[\)\]]', '', name)
@@ -351,16 +315,38 @@ def _is_close_match(a: str, b: str, threshold: float = 0.82) -> bool:
     return difflib.SequenceMatcher(None, na, nb).ratio() >= threshold
 
 def is_valid_artist(fetched_artist: str, target_artist: str) -> bool:
-    fa = _normalize(fetched_artist)
-    ta = _normalize(target_artist)
-    if not fa or not ta:
+    # Name/credit match instead of substring + 0.5 ratio ("Eve" matched "Steve Wonder")
+    if not _normalize(fetched_artist) or not _normalize(target_artist):
         return False
-    if ta in fa or fa in ta or "various" in fa:
+    if "various" in fold(fetched_artist):
         return True
-    return difflib.SequenceMatcher(None, fa, ta).ratio() >= 0.5
+    return artist_similarity(target_artist, fetched_artist) >= 0.8
 
-def get_true_original_album_mb(artist: str, title: str, mb_trackid: str = None) -> dict | None:
-    headers = {"User-Agent": "TaggerBot/20.0", "Accept": "application/json"}
+
+def is_same_title(fetched_title: str, titles) -> bool:
+    return any(t and title_similarity(t, fetched_title or "") >= 0.85 for t in titles)
+
+
+BAD_ALBUM_KEYWORDS = {"compilation", "greatest", "essential", "anthology", "best of", "ultimate", "collection",
+                      "the hits", "number ones", "playlist", "karaoke", "tribute", "the very best", "remix"}
+
+
+def _bad_keyword_penalty(album: str, target_album: str | None) -> float:
+    album = album.lower()
+    if target_album:
+        target = target_album.lower()
+        return 1.0 if any(k in album and k not in target for k in BAD_ALBUM_KEYWORDS) else 0.0
+    return 1.0 if any(k in album for k in BAD_ALBUM_KEYWORDS) else 0.0
+
+def _same_recording_length(rec: dict, duration) -> bool:
+    length = rec.get("length")
+    if not duration or not length:
+        return True
+    return abs(length / 1000 - duration) <= max(30.0, 0.25 * duration)
+
+
+def get_true_original_album_mb(artist: str, title: str, mb_trackid: str = None,
+                               duration=None, alt_titles=()) -> dict | None:
     valid_rgs = []
 
     def parse_releases(releases):
@@ -406,15 +392,18 @@ def get_true_original_album_mb(artist: str, title: str, mb_trackid: str = None) 
                 "priority": priority, 
                 "year": year, 
                 "album": rg_title,
+                "rg_id": rg.get("id"),
                 "is_soundtrack": "Soundtrack" in rg_types or priority == 1
             })
 
     def safe_mb_query(url, params):
         for attempt in range(3):
             try:
-                r = requests.get(url, params=params, headers=headers, timeout=20)
+                r = http().get(url, params=params, headers=MB_HEADERS, timeout=20)
                 if r.status_code == 200:
                     return r.json()
+                if r.status_code < 500:  # 4xx won't change on retry
+                    return {}
                 time.sleep(2)
             except Exception as e:
                 if attempt == 2:
@@ -428,9 +417,14 @@ def get_true_original_album_mb(artist: str, title: str, mb_trackid: str = None) 
             parse_releases(data.get("releases") or [])
         
         if not valid_rgs:
-            data = safe_mb_query("https://musicbrainz.org/ws/2/recording/", {"query": f'artist:"{artist}" AND recording:"{title}"', "fmt": "json", "limit": 100})
+            query = f'artist:"{_lucene(artist)}" AND recording:"{_lucene(title)}"'
+            data = safe_mb_query("https://musicbrainz.org/ws/2/recording/", {"query": query, "fmt": "json", "limit": 100})
             for rec in data.get("recordings") or []:
                 if int(rec.get("score", 0)) < 70: continue
+                # Lucene scores phrase hits like "Hello Goodbye" for "Hello"; the
+                # earliest-year pick below makes such strays win, so verify first.
+                if not is_same_title(rec.get("title"), (title, *alt_titles)): continue
+                if not _same_recording_length(rec, duration): continue
                 parse_releases(rec.get("releases") or [])
 
         if valid_rgs:
@@ -443,138 +437,123 @@ def get_true_original_album_mb(artist: str, title: str, mb_trackid: str = None) 
         log.warning(f"MB Parsing error: {e}")
     return None
 
-def fetch_original_release_data(artist: str, title: str, mb_trackid: str = None) -> dict | None:
+def _download_image(url: str):
+    try:
+        r = http().get(url, timeout=15)
+    except requests.RequestException:
+        return None, None
+    data = r.content if r.status_code == 200 else b""
+    if data.startswith(b"\x89PNG"):
+        return data, "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return data, "image/jpeg"
+    return None, None
+
+
+def fetch_caa_front(rg_id: str):
+    """Front cover of the exact MusicBrainz release group, if it is roughly square."""
+    data, mime = _download_image(f"https://coverartarchive.org/release-group/{rg_id}/front-500")
+    if not data:
+        return None, None
+    try:
+        with Image.open(BytesIO(data)) as img:
+            w, h = img.size
+    except Exception:
+        return None, None
+    return (data, mime) if w and h and 0.9 <= w / h <= 1.1 else (None, None)
+
+
+def _art_candidates(url: str, params: dict, key: str, pick) -> list:
+    """[{"album", "art_url"}] from a store search; pick(item) -> candidate or None.
+    A malformed item is skipped instead of failing the whole tag job."""
+    try:
+        r = http().get(url, params=params, timeout=10)
+        items = (r.json().get(key) or []) if r.status_code == 200 else []
+    except (requests.RequestException, ValueError, AttributeError):
+        return []
+    out = []
+    for item in items:
+        try:
+            cand = pick(item)
+        except (AttributeError, TypeError, ValueError):
+            cand = None
+        if cand and cand.get("art_url"):
+            out.append(cand)
+    return out
+
+
+def _itunes_art(item: dict) -> str:
+    return item.get("artworkUrl100", "").replace("100x100bb", "600x600bb")
+
+
+def fetch_original_release_data(artist: str, title: str, mb_trackid: str = None,
+                                duration=None, alt_titles=()) -> dict | None:
     if not artist or not title:
         return None
 
-    mb_target = get_true_original_album_mb(artist, title, mb_trackid)
+    mb_target = get_true_original_album_mb(artist, title, mb_trackid, duration, alt_titles)
     target_album = mb_target["album"] if mb_target else None
     target_year = str(mb_target["year"]) if mb_target and mb_target["year"] != 9999 else None
     is_soundtrack = mb_target.get("is_soundtrack", False) if mb_target else False
-    
+    titles = (title, *alt_titles)
+
     candidates = []
-    
+
     if target_album:
-        try:
-            r = requests.get(
-                "https://itunes.apple.com/search",
-                params={"term": f"{artist} {target_album}", "entity": "album", "limit": 10},
-                timeout=10,
-            )
-            if r.status_code == 200:
-                for c in r.json().get("results", []):
-                    c_album = c.get("collectionName", "")
-                    c_artist = c.get("artistName", "")
-                    if _is_close_match(clean_album_name(c_album), clean_album_name(target_album), 0.75) and is_valid_artist(c_artist, artist):
-                        art_url = c.get("artworkUrl100", "").replace("100x100bb", "600x600bb")
-                        if art_url:
-                            candidates.append({
-                                "album": c_album,
-                                "art_url": art_url
-                            })
-        except Exception:
-            pass
+        target_clean = clean_album_name(target_album)
 
-        try:
-            r = requests.get(
-                "https://api.deezer.com/search/album",
-                params={"q": f'{artist} {target_album}'},
-                timeout=10,
-            )
-            if r.status_code == 200:
-                for c in r.json().get("data", []):
-                    c_album = c.get("title", "")
-                    c_artist = c.get("artist", {}).get("name", "")
-                    if _is_close_match(clean_album_name(c_album), clean_album_name(target_album), 0.75) and is_valid_artist(c_artist, artist):
-                        art_url = c.get("cover_big") or c.get("cover")
-                        if art_url:
-                            candidates.append({
-                                "album": c_album,
-                                "art_url": art_url
-                            })
-        except Exception:
-            pass
+        def album_hit(album, album_artist, art_url):
+            if _is_close_match(clean_album_name(album), target_clean, 0.75) and is_valid_artist(album_artist, artist):
+                return {"album": album, "art_url": art_url}
+            return None
 
-    try:
-        r = requests.get(
-            "https://itunes.apple.com/search",
-            params={"term": f"{artist} {title}", "entity": "song", "limit": 30},
-            timeout=10,
-        )
-        if r.status_code == 200:
-            for c in r.json().get("results", []):
-                c_artist = c.get("artistName", "")
-                if is_valid_artist(c_artist, artist):
-                    art_url = c.get("artworkUrl100", "").replace("100x100bb", "600x600bb")
-                    if art_url:
-                        candidates.append({
-                            "album": c.get("collectionName", ""),
-                            "art_url": art_url
-                        })
-    except Exception:
-        pass
+        candidates += _art_candidates(
+            "https://itunes.apple.com/search", {"term": f"{artist} {target_album}", "entity": "album", "limit": 10},
+            "results", lambda c: album_hit(c.get("collectionName", ""), c.get("artistName", ""), _itunes_art(c)))
+        candidates += _art_candidates(
+            "https://api.deezer.com/search/album", {"q": f'{artist} {target_album}'}, "data",
+            lambda c: album_hit(c.get("title", ""), (c.get("artist") or {}).get("name", ""),
+                                c.get("cover_big") or c.get("cover")))
 
-    try:
-        r = requests.get(
-            "https://api.deezer.com/search",
-            params={"q": f'artist:"{artist}" track:"{title}"'},
-            timeout=10,
-        )
-        if r.status_code == 200:
-            for c in r.json().get("data", []):
-                c_artist = c.get("artist", {}).get("name", "")
-                if is_valid_artist(c_artist, artist):
-                    art_url = c.get("album", {}).get("cover_big") or c.get("album", {}).get("cover")
-                    if art_url:
-                        candidates.append({
-                            "album": c.get("album", {}).get("title", ""),
-                            "art_url": art_url
-                        })
-    except Exception:
-        pass
+    def song_hit(song_title, song_artist, album, art_url):
+        if is_valid_artist(song_artist, artist) and is_same_title(song_title, titles):
+            return {"album": album, "art_url": art_url}
+        return None
 
-    bad_keywords = {"compilation", "greatest", "essential", "anthology", "best of", "ultimate", "collection", "the hits", "number ones", "playlist", "karaoke", "tribute", "the very best", "remix"}
-    best_art_url = None
+    # Song searches can only tie an exact album hit, and ties keep album hits first.
+    exact_album_hit = target_album and any(clean_album_name(c["album"]) == clean_album_name(target_album)
+                                           and _bad_keyword_penalty(c["album"], target_album) == 0
+                                           for c in candidates)
+    if not exact_album_hit:
+        candidates += _art_candidates(
+            "https://itunes.apple.com/search", {"term": f"{artist} {title}", "entity": "song", "limit": 30}, "results",
+            lambda c: song_hit(c.get("trackName", ""), c.get("artistName", ""), c.get("collectionName", ""),
+                               _itunes_art(c)))
+        candidates += _art_candidates(
+            "https://api.deezer.com/search", {"q": f'artist:"{artist}" track:"{title}"'}, "data",
+            lambda c: song_hit(c.get("title", ""), (c.get("artist") or {}).get("name", ""),
+                               (c.get("album") or {}).get("title", ""),
+                               (c.get("album") or {}).get("cover_big") or (c.get("album") or {}).get("cover")))
 
-    if candidates:
-        for cand in candidates:
-            sim = 0.0
-            if target_album:
-                sim = difflib.SequenceMatcher(None, clean_album_name(cand["album"]), clean_album_name(target_album)).ratio()
-            else:
-                sim = 0.5 
-
-            penalty = 0.0
-            if target_album:
-                for k in bad_keywords:
-                    if k in cand["album"].lower() and k not in target_album.lower():
-                        penalty = 1.0
-                        break
-            else:
-                if any(k in cand["album"].lower() for k in bad_keywords):
-                    penalty = 1.0 
-                
-            cand["score"] = sim - penalty
-
-        candidates.sort(key=lambda x: x["score"], reverse=True)
-        
-        best_cand = candidates[0]
+    best_cand = None
+    for cand in candidates:
         if target_album:
-            if best_cand["score"] >= 0.70:
-                best_art_url = best_cand["art_url"]
+            sim = difflib.SequenceMatcher(None, clean_album_name(cand["album"]), clean_album_name(target_album)).ratio()
         else:
-            if best_cand["score"] >= 0:
-                best_art_url = best_cand["art_url"]
+            sim = 0.5
+        cand["score"] = sim - _bad_keyword_penalty(cand["album"], target_album)
+    candidates.sort(key=lambda x: x["score"], reverse=True)
+    if candidates and candidates[0]["score"] >= (0.70 if target_album else 0):
+        best_cand = candidates[0]
 
     image_data, mime = None, None
-    if best_art_url:
-        try:
-            img = requests.get(best_art_url, timeout=10)
-            if img.status_code == 200:
-                image_data = img.content
-                mime = "image/png" if image_data.startswith(b"\x89PNG") else "image/jpeg"
-        except Exception:
-            pass
+    rg_id = mb_target.get("rg_id") if mb_target else None
+    # A fuzzy store match can be a sibling album's art; the exact release
+    # group's own front cover is the safer choice when the stores aren't exact.
+    if rg_id and not (best_cand and best_cand["score"] >= 0.999):
+        image_data, mime = fetch_caa_front(rg_id)
+    if not image_data and best_cand:
+        image_data, mime = _download_image(best_cand["art_url"])
 
     if not target_album and not image_data:
         return None
@@ -587,122 +566,7 @@ def fetch_original_release_data(artist: str, title: str, mb_trackid: str = None)
         "is_soundtrack": is_soundtrack
     }
 
-def natural_order_name(name: str) -> str | None:
-    if "," not in name:
-        return None
-    last, _, first = name.partition(",")
-    last, first = last.strip(), first.strip()
-    if not last or not first:
-        return None
-    return f"{first} {last}"
-
-def fetch_lrclib_lyrics(artist: str, title: str, album: str = "") -> dict | None:
-    try:
-        def query_and_check(params):
-            r = requests.get("https://lrclib.net/api/search", params=params, timeout=10)
-            r.raise_for_status()
-            results = r.json()
-            if not results:
-                return None
-                
-            for res in results:
-                track_name = res.get("trackName", "")
-                artist_name = res.get("artistName", "")
-                album_name = res.get("albumName", "")
-                
-                if res.get("instrumental") or not _title_matches(title, track_name):
-                    continue
-                    
-                is_art = _artist_matches(artist, artist_name)
-                is_alb = bool(album and album_name and _title_matches(album, album_name))
-                if not (is_art or is_alb):
-                    continue
-                    
-                if res.get("syncedLyrics"):
-                    if not _contains_lrc_timestamps(res["syncedLyrics"]):
-                        continue
-                    return {"type": "synced", "text": res["syncedLyrics"]}
-                    
-            for res in results:
-                track_name = res.get("trackName", "")
-                artist_name = res.get("artistName", "")
-                album_name = res.get("albumName", "")
-                
-                if res.get("instrumental") or not _title_matches(title, track_name):
-                    continue
-                    
-                is_art = _artist_matches(artist, artist_name)
-                is_alb = bool(album and album_name and _title_matches(album, album_name))
-                if not (is_art or is_alb):
-                    continue
-                    
-                if res.get("plainLyrics"):
-                    pl_lower = res["plainLyrics"].lower()
-                    if "纯音乐" in pl_lower or "instrumental" in pl_lower or "pure music" in pl_lower:
-                        continue
-                    return {"type": "unsynced", "text": res["plainLyrics"]}
-            return None
-
-        # 1. Strict search
-        res = query_and_check({"artist_name": artist, "track_name": title})
-        if res: return res
-        
-        # 2. Fuzzy fallback (saves Composer vs Vocalist mismatches when album matches)
-        return query_and_check({"q": title})
-        
-    except (requests.RequestException, ValueError, IndexError, TypeError):
-        return None
-
 CANONICAL_TAGS = ["title", "artist", "album", "albumartist", "date", "tracknumber", "discnumber", "genre", "lyrics"]
-
-def check_enrichment(path: Path) -> dict:
-    audio = MutagenFile(path)
-    has_art = False
-    has_synced_lyrics = False
-    has_unsynced_lyrics = False
-    
-    def contains_lrc_timestamps(text):
-        return bool(re.search(r"\[\d{2}:\d{2}\.\d{2,3}\]", str(text)))
-    
-    if audio:
-        if path.suffix.lower() == ".flac":
-            has_art = bool(audio.pictures)
-            if audio.tags:
-                for k, v_list in audio.tags.items():
-                    if k.lower() in ("lyrics", "syncedlyrics"):
-                        for v in v_list:
-                            if contains_lrc_timestamps(v):
-                                has_synced_lyrics = True
-                            elif str(v).strip():
-                                has_unsynced_lyrics = True
-                            
-        elif path.suffix.lower() == ".mp3":
-            if audio.tags:
-                has_art = any(k.startswith("APIC") for k in audio.tags.keys())
-                for frame in audio.tags.values():
-                    if getattr(frame, "FrameID", "").startswith("SYLT"):
-                        has_synced_lyrics = True
-                    elif getattr(frame, "FrameID", "").startswith("USLT"):
-                        if hasattr(frame, "text"):
-                            for t in frame.text:
-                                if contains_lrc_timestamps(t):
-                                    has_synced_lyrics = True
-                                elif str(t).strip():
-                                    has_unsynced_lyrics = True
-        else:
-            easy = MutagenFile(path, easy=True)
-            if easy and "lyrics" in easy:
-                for v in easy["lyrics"]:
-                    if contains_lrc_timestamps(v):
-                        has_synced_lyrics = True
-                    elif str(v).strip():
-                        has_unsynced_lyrics = True
-            
-    return {
-        "has_synced_lyrics": has_synced_lyrics, 
-        "has_unsynced_lyrics": has_unsynced_lyrics, 
-        "has_art": has_art
-    }
 
 def pre_clean_file(path: Path):
     ext = path.suffix.lower()
@@ -799,7 +663,6 @@ def manual_fallback_import(in_dir: Path, out_dir: Path) -> list[Path]:
     return moved
 
 def build_beets_config(pass_id: str, work_dir: Path) -> Path:
-    in_dir = work_dir / "incoming"
     out_dir = work_dir / "processed"
     lib_path = work_dir / "lib.blb"
     config_path = work_dir / f"config_{pass_id}.yaml"
@@ -860,12 +723,6 @@ def build_beets_config(pass_id: str, work_dir: Path) -> Path:
 
     chroma:
       auto: {'yes' if use_chroma else 'no'}
-
-    lyrics:
-      auto: yes
-      synced: yes
-      sources: [lrclib, musixmatch, genius, tekstowo]
-      fallback: ''
 
     fetchart:
       auto: yes
@@ -973,6 +830,7 @@ async def run_tagging_pipeline(work_dir: Path, original_filename: str | None = N
 
     matched_pass = None
     winning_cfg = None
+    write_failed = False
     log.info(f"Starting tagging pipeline for {source_files}")
     for pass_id, desc in passes:
         if not get_audio_files(in_dir):
@@ -987,11 +845,16 @@ async def run_tagging_pipeline(work_dir: Path, original_filename: str | None = N
         if not get_audio_files(in_dir):
             matched_pass = pass_id
             winning_cfg = cfg
+            write_failed = "error writing" in f"{stdout}\n{stderr}".lower()
             break
 
-    if matched_pass and winning_cfg:
+    # The import already wrote the tags (import.write: yes), so `beet write` is a
+    # no-op that costs a full beets start-up on the Pi; only retry failed writes.
+    if matched_pass and winning_cfg and write_failed:
         w_stdout, w_stderr, w_code = await run_beets_write(winning_cfg)
         log_lines.append(f"[write] exit={w_code}\n{w_stdout.strip()}\n{w_stderr.strip()}".strip())
+    elif matched_pass:
+        log_lines.append("[write] skipped: tags were written during import")
 
     if get_audio_files(in_dir):
         moved = manual_fallback_import(in_dir, out_dir)
@@ -1045,7 +908,9 @@ async def run_tagging_pipeline(work_dir: Path, original_filename: str | None = N
         album_for_cache = tags.get("album") or ""
         cached_cover = get_cached_cover(artist, album_for_cache) if album_for_cache else None
 
-        fetched_data = fetch_original_release_data(artist, title, mb_trackid)
+        duration = duration_seconds(final_file)
+        fetched_data = fetch_original_release_data(artist, title, mb_trackid, duration,
+                                                   alt_titles=tuple(t for t in [original_tags.get("title")] if t))
 
         if fetched_data:
             fresh_meta = MutagenFile(final_file, easy=True)
@@ -1093,64 +958,22 @@ async def run_tagging_pipeline(work_dir: Path, original_filename: str | None = N
                 log_lines.append("[art_fallback] restored original embedded cover art")
 
         if not has_synced_lyrics and title:
-            raw_cands = [
-                artist, 
-                original_tags["artist"], 
-                natural_order_name(artist or ""), 
-                natural_order_name(original_tags.get("artist") or "")
-            ]
-            
-            for c in raw_cands.copy():
-                if c and " " in c:
-                    raw_cands.append(c.split()[0])
-            
-            candidates = []
-            for c in raw_cands:
-                if c and c not in candidates:
-                    candidates.append(c)
-
-            synced_found = False
-            # --- Pass 1: lrclib ---
-            for candidate_artist in candidates:
-                lyrics_data = fetch_lrclib_lyrics(candidate_artist, original_tags["title"] or title, album_for_cache)
-                if lyrics_data:
-                    if lyrics_data["type"] == "synced":
-                        fresh_meta = MutagenFile(final_file, easy=True)
-                        fresh_meta["lyrics"] = lyrics_data["text"]
-                        fresh_meta.save()
-                        log_lines.append(f"[lyrics_fallback] found SYNCED via lrclib ({candidate_artist!r})")
-                        synced_found = True
-                        break
-                    elif lyrics_data["type"] == "unsynced" and not has_unsynced_lyrics:
-                        fresh_meta = MutagenFile(final_file, easy=True)
-                        fresh_meta["lyrics"] = lyrics_data["text"]
-                        fresh_meta.save()
-                        has_unsynced_lyrics = True
-                        log_lines.append(f"[lyrics_fallback] found UNSYNCED via lrclib ({candidate_artist!r})")
-
-            # --- Pass 2: Netease Cloud Music ---
-            if not synced_found:
-                for candidate_artist in candidates:
-                    synced_text = fetch_netease_synced_lyrics(candidate_artist, original_tags["title"] or title)
-                    if synced_text:
-                        fresh_meta = MutagenFile(final_file, easy=True)
-                        fresh_meta["lyrics"] = synced_text
-                        fresh_meta.save()
-                        log_lines.append(f"[lyrics_fallback] found SYNCED via Netease ({candidate_artist!r})")
-                        synced_found = True
-                        break
-
-            # --- Pass 3: QQ Music ---
-            if not synced_found:
-                for candidate_artist in candidates:
-                    synced_text = fetch_qqmusic_synced_lyrics(candidate_artist, original_tags["title"] or title)
-                    if synced_text:
-                        fresh_meta = MutagenFile(final_file, easy=True)
-                        fresh_meta["lyrics"] = synced_text
-                        fresh_meta.save()
-                        log_lines.append(f"[lyrics_fallback] found SYNCED via QQ Music ({candidate_artist!r})")
-                        synced_found = True
-                        break
+            # Original tags first: lyrics sites index the native-script title,
+            # which romanization above may have replaced.
+            found = lyrics.find_lyrics(
+                [original_tags.get("artist"), artist],
+                [original_tags.get("title"), title],
+                album_for_cache, duration,
+                synced_only=has_unsynced_lyrics, log=log_lines.append,
+            )
+            if found and found.kind == "instrumental":
+                log_lines.append(f"[lyrics_fallback] instrumental per {found.source}, nothing to embed")
+            elif found:
+                fresh_meta = MutagenFile(final_file, easy=True)
+                fresh_meta["lyrics"] = found.text
+                fresh_meta.save()
+                log_lines.append(f"[lyrics_fallback] found {found.kind.upper()} via {found.source} "
+                                 f"({found.artist} - {found.title}, score {found.score:.2f})")
 
         fresh_meta = MutagenFile(final_file, easy=True)
         if fresh_meta:

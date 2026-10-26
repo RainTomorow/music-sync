@@ -66,6 +66,7 @@ for _name in ("tagger_bot", "beets"):
 
 _emit("WORKER_LOADING")
 from bot import run_tagging_pipeline  # noqa: E402  (~7s on Pi 1)
+from manual_tagger import check_enrichment  # noqa: E402
 _emit("WORKER_READY")
 
 
@@ -103,20 +104,7 @@ def _lyrics_state(path):
 
 
 def _has_cover(path):
-    try:
-        if path.suffix.lower() == ".flac":
-            from mutagen.flac import FLAC
-            return bool(FLAC(path).pictures)
-        audio = MutagenFile(path)
-        tags = getattr(audio, "tags", None)
-        if not tags:
-            return False
-        if path.suffix.lower() == ".mp3":
-            return any(str(getattr(t, "FrameID", "")).startswith("APIC")
-                       for t in tags.values())
-        return False
-    except Exception:
-        return False
+    return check_enrichment(path)["has_art"]
 
 
 def _read_snapshot(path):
