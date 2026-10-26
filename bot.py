@@ -339,62 +339,96 @@ def _bad_keyword_penalty(album: str, target_album: str | None) -> float:
     return 1.0 if any(k in album for k in BAD_ALBUM_KEYWORDS) else 0.0
 
 def _same_recording_length(rec: dict, duration) -> bool:
+    # Releases of one recording differ by seconds; 25% let a 7:40 live take match the 6:00 studio one
     length = rec.get("length")
     if not duration or not length:
         return True
-    return abs(length / 1000 - duration) <= max(30.0, 0.25 * duration)
+    return abs(length / 1000 - duration) <= max(15.0, 0.1 * duration)
+
+
+LIVE_RG_TITLE = re.compile(r"\b(live|concert|tour|bbc|broadcast|session)\b|\b[12][0-9]{3}-[01][0-9]-[0-3][0-9]\b")
+LIVE_TRACK_TITLE = re.compile(r"[(\[][^)\]]*\blive\b|\s[-–—]\s*live\b", re.I)  # "Song (Live)", "Song - Live at X"
+LIVE_ALBUM = re.compile(r"\b(live|concert|unplugged)\b", re.I)
+SKIPPED_RG_TYPES = ("Remix", "Mixtape/Street", "Interview", "Demo", "DJ-mix")
+BAD_RG_TITLE_WORDS = ("collection", "greatest", "best of", "anthology", "essential", "ultimate", "hits", "playlist",
+                      "tribute", "karaoke", "box set")
+ALBUM_TAG_MATCH = 0.9  # "Mercury: Iron Harbor Live" must not match "..., Part One" (0.86)
+
+
+def _is_live_recording(rec: dict) -> bool:
+    # MusicBrainz names concert recordings "live, 1986-04-26: Venue, City"
+    return bool(re.search(r"\blive\b", (rec.get("disambiguation") or "").lower()))
+
+
+def _release_entries(rec: dict) -> list[dict]:
+    """The release groups a recording came out on, with what picking its original needs."""
+    out = []
+    for rel in rec.get("releases") or []:
+        rg = rel.get("release-group") or {}
+        rg_title = rg.get("title") or rel.get("title") or ""
+        if not rg or not rg_title:
+            continue
+        rg_types = rg.get("secondary-types") or []
+        ptype = rg.get("primary-type") or ""
+        if ptype == "Album":
+            priority = 2 if "Live" in rg_types else 1 if "Soundtrack" in rg_types else 0
+        else:
+            priority = {"EP": 3, "Single": 4}.get(ptype, 5)
+        rg_title_lower = rg_title.lower()
+        # Only the type marks a concert: titles like "Tour de Force" are studio albums too
+        live = "Live" in rg_types or _is_live_recording(rec)
+        if live or LIVE_RG_TITLE.search(rg_title_lower):
+            priority = max(priority, 2)
+        if any(re.search(rf"\b{k}\b", rg_title_lower) for k in BAD_RG_TITLE_WORDS) and "fever" not in rg_title_lower:
+            priority += 5
+        year_str = (rg.get("first-release-date") or rel.get("date") or "9999")[:4]
+        out.append({
+            "priority": priority,
+            "year": int(year_str) if year_str.isdigit() else 9999,
+            "album": rg_title,
+            "rg_id": rg.get("id"),
+            "is_soundtrack": "Soundtrack" in rg_types,
+            # Bootlegs, promos, pseudo-releases and releases without a status are never picked
+            "official": rel.get("status") == "Official",
+            "original": not ("Compilation" in rg_types and "Soundtrack" not in rg_types)
+                        and not any(t in rg_types for t in SKIPPED_RG_TYPES),
+            "live": live,
+        })
+    return out
+
+
+def _originals(entries: list[dict], live: bool) -> list[dict]:
+    """Official non-compilation releases; concerts only for a live track."""
+    return [e for e in entries if e["official"] and e["original"] and e["live"] == live]
+
+
+def _album_tag_entries(entries: list[dict], album: str | None) -> list[dict]:
+    """The releases whose title is the album tag (best match only)."""
+    target = clean_album_name(album or "")
+    if not target:
+        return []
+    scored = [(difflib.SequenceMatcher(None, clean_album_name(e["album"]), target).ratio(), e) for e in entries]
+    best = max((score for score, _e in scored), default=0.0)
+    return [e for score, e in scored if score == best] if best >= ALBUM_TAG_MATCH else []
+
+
+def _earliest_original(entries: list[dict]) -> dict | None:
+    """Earliest era (first release + 3 years), albums before EPs/singles, then by year."""
+    if not entries:
+        return None
+    earliest_year = min(e["year"] for e in entries)
+    return min((e for e in entries if e["year"] <= earliest_year + 3), key=lambda e: (e["priority"], e["year"]))
 
 
 def get_true_original_album_mb(artist: str, title: str, mb_trackid: str = None,
-                               duration=None, alt_titles=()) -> dict | None:
-    valid_rgs = []
+                               duration=None, alt_titles=(), album: str = None) -> dict | None:
+    """The official release a recording first came out on, or None when that can't be told safely.
 
-    def parse_releases(releases):
-        if not releases: return
-        for rel in releases:
-            rg = rel.get("release-group") or {}
-            if not rg: continue
-            
-            rg_title = rg.get("title") or rel.get("title") or ""
-            if not rg_title: continue
-            
-            rg_types = rg.get("secondary-types") or []
-            if "Compilation" in rg_types and "Soundtrack" not in rg_types: continue
-            if any(t in rg_types for t in ["Remix", "Mixtape/Street", "Interview", "Demo", "DJ-mix"]): continue
-                
-            ptype = rg.get("primary-type") or ""
-            priority = 0
-            if ptype == "Album":
-                if "Live" in rg_types: priority = 2
-                elif "Soundtrack" in rg_types: priority = 1
-                else: priority = 0
-            elif ptype == "EP": priority = 3
-            elif ptype == "Single": priority = 4
-            else: priority = 5
-
-            rg_title_lower = rg_title.lower()
-            if re.search(r'\b(live|concert|tour|bbc|broadcast|session)\b', rg_title_lower) or re.search(r'\b[12][0-9]{3}-[01][0-9]-[0-3][0-9]\b', rg_title_lower):
-                priority = max(priority, 2)
-                
-            bad_title_words = {"collection", "greatest", "best of", "anthology", "essential", "ultimate", "hits", "playlist", "tribute", "karaoke", "box set"}
-            if any(re.search(rf'\b{k}\b', rg_title_lower) for k in bad_title_words) and "fever" not in rg_title_lower:
-                priority += 5
-                
-            status = rel.get("status")
-            if status and status not in ["Official", "Promotion"]:
-                priority += 5
-                
-            date_str = rg.get("first-release-date") or rel.get("date") or "9999"
-            year_str = date_str[:4]
-            year = int(year_str) if year_str.isdigit() else 9999
-            
-            valid_rgs.append({
-                "priority": priority, 
-                "year": year, 
-                "album": rg_title,
-                "rg_id": rg.get("id"),
-                "is_soundtrack": "Soundtrack" in rg_types or priority == 1
-            })
+    A track whose album tag is a real release of the song stays there unless that's a
+    compilation. A live track can't be moved anywhere else: other releases of the song
+    are the studio version or other concerts, and a beets match can't tell concerts apart
+    (it matched an Iron Harbor Mercury track to a bootleg of another tour).
+    """
 
     def safe_mb_query(url, params):
         for attempt in range(3):
@@ -412,11 +446,15 @@ def get_true_original_album_mb(artist: str, title: str, mb_trackid: str = None,
         return {}
 
     try:
+        live = any(LIVE_TRACK_TITLE.search(t or "") for t in (title, *alt_titles)) or bool(LIVE_ALBUM.search(album or ""))
+        matched = []  # releases of the recording beets matched
         if mb_trackid:
             data = safe_mb_query(f"https://musicbrainz.org/ws/2/recording/{mb_trackid}", {"inc": "releases+release-groups", "fmt": "json"})
-            parse_releases(data.get("releases") or [])
-        
-        if not valid_rgs:
+            matched = _release_entries(data)
+            live = live or _is_live_recording(data)
+
+        found = []
+        if not _originals(matched, live) or (album and not _album_tag_entries(matched, album)):
             query = f'artist:"{_lucene(artist)}" AND recording:"{_lucene(title)}"'
             data = safe_mb_query("https://musicbrainz.org/ws/2/recording/", {"query": query, "fmt": "json", "limit": 100})
             for rec in data.get("recordings") or []:
@@ -425,14 +463,19 @@ def get_true_original_album_mb(artist: str, title: str, mb_trackid: str = None,
                 # earliest-year pick below makes such strays win, so verify first.
                 if not is_same_title(rec.get("title"), (title, *alt_titles)): continue
                 if not _same_recording_length(rec, duration): continue
-                parse_releases(rec.get("releases") or [])
+                found += _release_entries(rec)
 
-        if valid_rgs:
-            valid_rgs.sort(key=lambda x: x["year"])
-            earliest_year = valid_rgs[0]["year"]
-            era_rgs = [x for x in valid_rgs if x["year"] <= earliest_year + 3]
-            era_rgs.sort(key=lambda x: (x["priority"], x["year"]))
-            return era_rgs[0]
+        on_album = _album_tag_entries(matched + found, album)
+        if on_album:
+            kept = [e for e in on_album if e["official"] and e["original"]]
+            if kept:
+                return _earliest_original(kept)
+            if not any(e["official"] for e in on_album):
+                return None  # a bootleg: never moved to, nor away from
+            live = live or any(e["live"] for e in on_album)  # an official compilation
+        if live:
+            return None
+        return _earliest_original(_originals(matched, False) or _originals(found, False))
     except Exception as e:
         log.warning(f"MB Parsing error: {e}")
     return None
@@ -487,11 +530,11 @@ def _itunes_art(item: dict) -> str:
 
 
 def fetch_original_release_data(artist: str, title: str, mb_trackid: str = None,
-                                duration=None, alt_titles=()) -> dict | None:
+                                duration=None, alt_titles=(), album: str = None) -> dict | None:
     if not artist or not title:
         return None
 
-    mb_target = get_true_original_album_mb(artist, title, mb_trackid, duration, alt_titles)
+    mb_target = get_true_original_album_mb(artist, title, mb_trackid, duration, alt_titles, album)
     target_album = mb_target["album"] if mb_target else None
     target_year = str(mb_target["year"]) if mb_target and mb_target["year"] != 9999 else None
     is_soundtrack = mb_target.get("is_soundtrack", False) if mb_target else False
@@ -1083,7 +1126,8 @@ async def run_tagging_pipeline(work_dir: Path, original_filename: str | None = N
 
         duration = duration_seconds(final_file)
         fetched_data = fetch_original_release_data(artist, title, mb_trackid, duration,
-                                                   alt_titles=tuple(t for t in [original_tags.get("title")] if t))
+                                                   alt_titles=tuple(t for t in [original_tags.get("title")] if t),
+                                                   album=tags.get("album"))
 
         if fetched_data:
             fresh_meta = MutagenFile(final_file, easy=True)
@@ -1092,7 +1136,8 @@ async def run_tagging_pipeline(work_dir: Path, original_filename: str | None = N
                 if fetched_data.get("year"): fresh_meta["date"] = fetched_data["year"]
                 fresh_meta.save()
                 if fetched_data.get("album"):
-                    log_lines.append(f"[metadata_override] forced original release: {fetched_data['album']}")
+                    action = "kept release" if fetched_data["album"] == tags.get("album") else "forced original release"
+                    log_lines.append(f"[metadata_override] {action}: {fetched_data['album']}")
                     # Update cache key with the overridden album name
                     album_for_cache = fetched_data["album"]
                     if not cached_cover:

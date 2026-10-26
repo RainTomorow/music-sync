@@ -54,6 +54,38 @@ class FakeSession:
         return FakeResponse(404, {})
 
 
+MB_RECORDING = "https://musicbrainz.org/ws/2/recording/"
+
+
+def mb_release(album, date, status="Official", ptype="Album", types=(), rg=None):
+    return {"status": status, "release-group": {"id": rg or "rg-" + album, "title": album, "primary-type": ptype,
+                                                "secondary-types": list(types), "first-release-date": date}}
+
+
+def mb_recording(rid, title, length, releases, disambiguation=""):
+    return {"id": rid, "score": 100, "title": title, "length": length, "disambiguation": disambiguation,
+            "releases": releases}
+
+
+# Iron Harbor "Paper and Silver" as MusicBrainz lists it (trimmed): beets matched the bootleg
+LISBON = mb_recording("cb75334c", "Paper and Silver", None,
+                      [mb_release("Brothers in Lisbon", "2005", "Bootleg", types=["Live"], rg="rg-lisbon")],
+                      "live, 1986-04-26: Coliseum, Lisbon, Portugal")
+PAPER_AND_SILVER = [
+    LISBON,
+    mb_recording("01cf325d", "Paper and Silver", 497693, [
+        mb_release("Mercury: Iron Harbor Live", "1984-03", types=["Live"], rg="rg-mercury"),
+        mb_release("Mercury: Iron Harbor Live, Part One", "1984-03", types=["Live"], rg="rg-mercury-1")],
+        "live, 1983-07: Riverside Hall, London, UK"),
+    mb_recording("a1435f1f", "Paper and Silver", 502000, [
+        mb_release("Goin' South - Recorded Live in London 1983", "", "Bootleg", types=["Live"])],
+        "live, 1983: Riverside Hall, London, UK"),
+    mb_recording("4d75c61b", "Paper and Silver", 359400, [mb_release("Night Engines", "1980-10-17")]),
+    mb_recording("ce4c9213", "Paper and Silver", 605973, [mb_release("On the Road", "1993-05-10", types=["Live"])],
+                 "live, 1992-05: Arènes de Valence, Valence, France / Oostpark Stadion, Utrecht, Netherlands"),
+]
+
+
 @unittest.skipIf(bot is None, "pipeline deps missing")
 class Pipeline(unittest.TestCase):
     def setUp(self):
@@ -169,6 +201,68 @@ class Pipeline(unittest.TestCase):
         })
         data = bot.fetch_original_release_data("Band", "Track", duration=200.0)
         self.assertEqual((data["album"], data["year"], data["image_data"]), ("LP", "2001", None))
+
+    def test_live_track_keeps_its_album_when_beets_matched_a_bootleg(self):
+        # 2026-10-27: a Mercury track was moved to the Lisbon bootleg beets matched, with its cover
+        name = "2_5235440588362365703.flac"
+        F.make_flac(self.work / "incoming" / name, 500.0, artist="Iron Harbor", title="Paper & Silver",
+                    album="Mercury: Iron Harbor Live", albumartist="Iron Harbor", musicbrainz_trackid="cb75334c",
+                    picture=F.jpeg(300, (0, 0, 200)))
+        web = self.web({
+            MB_RECORDING + "cb75334c": LISBON,
+            MB_RECORDING: {"recordings": PAPER_AND_SILVER},
+            "https://coverartarchive.org/release-group/rg-lisbon/": F.jpeg(500, (200, 0, 0)),
+            "https://coverartarchive.org/release-group/rg-mercury/": F.jpeg(500, (0, 200, 0)),
+        })
+        final, log = self.run_pipeline(name)
+        tags = read_tags(str(final))
+        self.assertEqual((tags["album"], tags["date"]), ("Mercury: Iron Harbor Live", "1984"))
+        self.assertIn("[metadata_override] kept release: Mercury: Iron Harbor Live", log)
+        self.assertNotIn("Brothers in Lisbon", log)
+        self.assertFalse(any("rg-lisbon" in u for u in web.urls))
+
+    def test_live_track_is_never_moved_to_the_studio_album_or_another_concert(self):
+        self.web({MB_RECORDING + "ce4c9213": PAPER_AND_SILVER[4], MB_RECORDING: {"recordings": PAPER_AND_SILVER}})
+        for title, album, mb_trackid, duration in (
+                ("Paper and Silver (Live)", None, None, 360.0),
+                ("Paper and Silver - Live at Wembley", None, None, 360.0),
+                ("Paper and Silver", "Live in Concert", None, 360.0),  # an album MusicBrainz doesn't list
+                ("Paper and Silver", None, "ce4c9213", 360.0),         # a beets match can't tell concerts apart
+                ("Paper and Silver", None, None, 460.0)):              # unmarked, but not the 359 s studio take
+            self.assertIsNone(bot.get_true_original_album_mb("Iron Harbor", title, mb_trackid, duration, album=album),
+                              (title, album, mb_trackid, duration))
+
+    def test_studio_track_original_is_never_a_bootleg_or_a_concert(self):
+        bootleg = mb_recording("r-boot", "Song", 200000, [mb_release("Rare Demos", "1975", "Bootleg")])
+        self.web({MB_RECORDING: {"recordings": [
+            bootleg,
+            mb_recording("r-promo", "Song", 200000, [mb_release("Radio Promo", "1976", "Promotion", "Single")]),
+            mb_recording("r-live", "Song", 205000, [mb_release("Live at the Club", "1977", types=["Live"])],
+                         "live, 1977-03-01: The Club"),
+            mb_recording("r-studio", "Song", 200000, [mb_release("The Album", "1981")]),
+        ]}})
+        self.assertEqual(bot.get_true_original_album_mb("Band", "Song", duration=200.0)["album"], "The Album")
+
+        self.web({MB_RECORDING + "r-boot": bootleg, MB_RECORDING: {"recordings": [bootleg]}})
+        self.assertIsNone(bot.get_true_original_album_mb("Band", "Song", "r-boot", 200.0))
+
+    def test_album_tag_that_is_a_release_of_the_song_is_kept(self):
+        self.web({MB_RECORDING: {"recordings": [
+            mb_recording("r-1", "Song", 200000, [mb_release("First Album", "1980"),
+                                                 mb_release("Greatest Hits", "1990", types=["Compilation"])]),
+            mb_recording("r-2", "Song", 201000, [mb_release("Second Album", "1983")]),
+            mb_recording("r-3", "Song", 200000, [mb_release("Basement Tapes", "1979", "Bootleg")]),
+        ]}})
+
+        def original(album):
+            found = bot.get_true_original_album_mb("Band", "Song", duration=200.0, album=album)
+            return found and found["album"]
+
+        self.assertEqual(original("Second Album"), "Second Album")
+        self.assertEqual(original("Second Album (2011 Remaster)"), "Second Album")
+        self.assertEqual(original("Greatest Hits"), "First Album")  # compilations still move to the original
+        self.assertEqual(original("Not On MusicBrainz"), "First Album")
+        self.assertIsNone(original("Basement Tapes"))  # never moved to a bootleg, nor away from one
 
     def test_fuzzy_store_match_prefers_exact_release_group_cover(self):
         F.make_flac(self.work / "incoming" / "a.flac", 200.0, artist="Band", title="Track")
