@@ -1,2 +1,6 @@
 __pycache__/
 *.pyc
+# Created by bot.py / tagger_worker.py at runtime
+bot_work/
+covers_store/
+local_test_output/

@@ -21,24 +21,28 @@ The ecosystem consists of two core components:
 - **Web GUI Port**: `4700` (`http://<pi-ip>:4700`)
 
 ### Server Files & Web Features (`/home/pi/webapp`)
-- `app.py`: Flask web dashboard server. Must run with `debug=False, threaded=True`.
-  - **Lazy Scanning & Pagination**: Quickly scans file paths on startup/refresh without opening audio files. It paginates *first* and only runs Mutagen tag extraction on the 100 items visible on the current page, avoiding long CPU hangs on a 1,200+ file library.
-  - **In-Memory Metadata Caching (`META_CACHE`)**: Caches track status and ID3/Vorbis tags in RAM keyed by relative path and `mtime`. Subsequent page views and searches load in ~0.05 seconds.
-  - **Filtering API**: Supports multi-criteria query parameters: `art` (`yes`/`no`), `synced` (`yes`/`no`), `plain` (`yes`/`no`), and full-text search `q`.
-  - **Track Deletion (`/api/delete`)**: Permanently unlinks the specified audio file from `/home/pi/Music` and purges its entry from `META_CACHE`.
-- `manual_tagger.py`: Mutagen-based tag reader/writer for FLAC (Vorbis Comments) and MP3 (ID3v2). Handles embedded album cover art extraction, validation, and resizing.
-- `tagger_worker.py`: Persistent background worker process that imports heavy dependencies (Beets, LRCLib) once and stays in RAM to avoid per-task import overhead on Pi 1.
-- `templates/index.html`:
-  - **Folder Section Headers**: Displays dynamic banners (`📁 Folder Name` or `📁 Root Directory`) grouping music by directory.
-  - **Filter Controls**: Dropdowns for Album Art, Synced LRC, and Plain LRC with pagination parameter retention (`&art=...&synced=...`).
-  - **Delete Controls**: Single red **Delete** button per track (with confirmation) and a **Delete selected** bulk button.
-  - **Stable Tagger Queue**: Fixed log viewer that freezes DOM updates when logs are static, preventing the scrollbar from jumping back to the top.
-- `templates/edit.html`: Manual metadata and album cover art editor.
+- `app.py`: Flask web dashboard server. Must run with `debug=False, threaded=True`. `MUSIC_DIR` env var overrides the music path (used by tests).
+  - **Lazy Scanning & Pagination**: Scans file paths without opening audio files (sorted by folder, then name), paginates *first* and only runs Mutagen on the 100 items visible on the current page.
+  - **Metadata cache (`META_CACHE`)**: track status + title/artist/album keyed by relative path and `mtime`, persisted to `~/.cache/musicsync/meta_cache_v2.json` (bump the file name when the status logic changes so stale entries are dropped).
+  - **Filters**: `art`/`synced`/`plain` (`yes`/`no`), full-text `q`, folder `dir`. Library stats chips are computed from the cache only (never open files).
+  - **Row rendering**: per-row presentation (quoted path, badge HTML, subtitle) is precomputed in Python; per-row Jinja filters are the main page-render cost on a Pi 1.
+  - **API**: `/api/tags` (GET/POST; title/artist/album/lyrics always written, albumartist/date/tracknumber/discnumber/genre only when sent), `/api/track` (fresh status of one file), `/api/cover` (`?thumb=1` = disk-cached 64px JPEG), `/api/audio` (Range streaming for the editor player), `/api/lyrics/search`, `/api/delete` (permanent unlink).
+  - **Tagger jobs**: `/api/tag` (+ legacy `/tag`), `/api/tag/status?since=N` (incremental log), `/api/tag/jobs?v=VERSION` (`{"unchanged": true}` when nothing changed), `/api/tag/cancel`, `/api/tag/clear`.
+- `manual_tagger.py`: Mutagen layer for FLAC, MP3 and M4A: tag read/write, cover get/set/validation/thumbnails, and `inspect_audio()` (status + list tags from one open). Shared by the dashboard and `bot.py`; keep it free of heavy imports.
+- `lyrics.py`: LRCLIB → NetEase → Genius lookup. Candidates are scored on title/artist/duration/album with Unicode folding and Cyrillic↔Latin transliteration; synced lyrics must fit the recording length; translations, karaoke/live/remix versions and wrong-script lyrics are rejected. All network I/O goes through `lyrics._get` (tests replace it). Uses `requests` + stdlib only.
+- `bot.py`: tagging pipeline (beets passes, MusicBrainz original release, cover art, `lyrics.find_lyrics`). Shares one keep-alive `requests` session (`lyrics.session`). Skips `beet write` unless the import logged a write error (import already writes tags).
+- `tagger_worker.py`: Persistent background worker that imports `bot.py` once and stays in RAM to avoid per-task import overhead on Pi 1.
+- `templates/index.html`: library (folder headers link to a folder filter, status chips, selection helpers, queue panel with adaptive polling, rows refresh in place after a job). `templates/edit.html`: tag/cover editor, player, lyrics finder, synced-lyrics preview and timing tools. `templates/_theme.css`: shared styles, pulled in with `{% include %}` so deploying `templates/` is enough.
+- `tests/`: `python3 -m unittest discover -s tests` (synthetic audio, fake network, beets stubbed; runs offline on the Pi too).
 
 ### Managing the Server
 ```bash
 # Connect via SSH
 ssh pi@<pi-ip>
+
+# Preferred: systemd service (installed by `sudo sh ~/webapp/deploy/install.sh`)
+sudo systemctl restart musicsync-webapp
+journalctl -u musicsync-webapp -f
 
 # Start/Restart server inside tmux
 tmux kill-session -t webapp 2>/dev/null
