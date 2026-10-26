@@ -168,6 +168,17 @@ class WebApp(unittest.TestCase):
             time.sleep(0.05)
         self.fail("job did not finish")
 
+    def wait_running(self, job_id, timeout=20):
+        # Starting the worker takes well over 0.5 s on a Pi 1, so poll instead of sleeping.
+        end = time.time() + timeout
+        while time.time() < end:
+            s = self.client.get("/api/tag/status", query_string={"job_id": job_id}).get_json()
+            if s["state"] == "running":
+                return s
+            self.assertFalse(s["done"], "job finished before it was seen running")
+            time.sleep(0.05)
+        self.fail("job did not start")
+
     def test_tag_jobs(self):
         job = self.client.post("/api/tag", json={"path": "Rock/a synced.flac"}).get_json()
         done = self.wait(job["job_id"])
@@ -194,7 +205,7 @@ class WebApp(unittest.TestCase):
         fail = self.client.post("/api/tag", json={"path": "Rock/FAIL.flac"}).get_json()
         extra = self.client.post("/api/tag", json={"path": "Rock/b plain.flac"}).get_json()
         self.assertEqual((fail["state"], extra["position"] - fail["position"]), ("queued", 1))
-        time.sleep(0.5)
+        self.wait_running(slow["job_id"])
         r = self.client.post("/api/tag/cancel", json={"job_id": extra["job_id"]}).get_json()
         self.assertEqual(r["state"], "cancelled")
         r = self.client.post("/api/tag/cancel", json={"job_id": slow["job_id"]}).get_json()
