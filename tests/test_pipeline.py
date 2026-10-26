@@ -17,6 +17,8 @@ try:
     import bot  # noqa: E402
     import lyrics  # noqa: E402
     from manual_tagger import check_enrichment, read_tags  # noqa: E402
+    from mutagen.flac import FLAC  # noqa: E402
+    from test_lyrics import lrc_item  # noqa: E402
 except ImportError as exc:  # PIL/requests missing on a dashboard-only install
     bot = None
     SKIP = str(exc)
@@ -70,6 +72,7 @@ class Pipeline(unittest.TestCase):
             self.addCleanup(setattr, bot, name, getattr(bot, name))
             setattr(bot, name, fake)
         self.pass_result = None
+        self.pass_tags = {}  # what the beets match writes into the file
 
     async def fake_pass(self, config_path, in_dir, verbose=False):
         if self.pass_result is None:
@@ -77,6 +80,10 @@ class Pipeline(unittest.TestCase):
         out_dir = self.work / "processed"
         for f in bot.get_audio_files(in_dir):
             f.rename(out_dir / f.name)
+            meta = bot.MutagenFile(out_dir / f.name, easy=True)
+            for key, value in self.pass_tags.items():
+                meta[key] = value
+            meta.save()
         return self.pass_result
 
     async def fake_write(self, config_path):
@@ -185,6 +192,117 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(Image.open(io.BytesIO(data)).convert("RGB").getpixel((5, 5))[1] > 150, True)
         self.assertIn("[art_override] forced original cover art", log)
         self.assertIn("https://coverartarchive.org/release-group/rg-x/front-500", web.urls)
+
+    def wrong_song_lyrics_web(self):
+        """Lyrics sites that know "Tera feat. NOVA - Velvet glitcH" (3:46) and nothing else."""
+        item = lrc_item(7, "Tera feat. NOVA", "Velvet glitcH", 226.0)
+        asks_for_it = lambda p: "velvet glitch" in lyrics.fold(" ".join(map(str, p.values())))  # noqa: E731
+        return self.web({lyrics.LRCLIB_GET: lambda p: item if asks_for_it(p) else None,
+                         lyrics.LRCLIB_SEARCH: lambda p: [item] if asks_for_it(p) else []})
+
+    def test_tags_of_another_song_are_replaced_from_the_filename(self):
+        # An earlier bad match left another song's title/artist on a 3:47 VXLPRT instrumental;
+        # searching with them "confirmed" them and fetched that song's lyrics.
+        name = "VXLPRT - Quiet Collateral - 04 Classic Velvet Robbery.flac"
+        F.make_flac(self.work / "incoming" / name, 227.0, artist="Tera feat. NOVA", title="Velvet glitcH",
+                    album="Quiet Collateral", albumartist="VXLPRT", tracknumber="4")
+        self.wrong_song_lyrics_web()
+        final, log = self.run_pipeline(name)
+        tags = read_tags(str(final))
+        self.assertEqual((tags["artist"], tags["title"], tags["album"], tags["albumartist"]),
+                         ("VXLPRT", "Classic Velvet Robbery", "Quiet Collateral", "VXLPRT"))
+        self.assertEqual(tags["lyrics"], "")
+        self.assertIn("[identity] tags name another song (Tera feat. NOVA - Velvet glitcH); "
+                      "using the filename: VXLPRT - Classic Velvet Robbery", log)
+        self.assertNotIn("[lyrics_fallback] found", log)
+
+    def test_lyrics_of_the_wrong_song_are_removed(self):
+        name = "VXLPRT - Migraine - 03 Remedy.mp3"
+        F.make_mp3(self.work / "incoming" / name, title="remedy", artist="Harbor Lights Collective",
+                   albumartist="VXLPRT", uslt=F.SYNCED)
+        self.web({})
+        final, log = self.run_pipeline(name)
+        tags = read_tags(str(final))
+        self.assertEqual((tags["artist"], tags["title"], tags["lyrics"]), ("VXLPRT", "Remedy", ""))
+        self.assertIn("[identity] removed the lyrics", log)
+
+    def test_beets_match_for_another_song_is_rolled_back(self):
+        cover = F.jpeg(300)
+        F.make_flac(self.work / "incoming" / "VXLPRT - Classic Velvet Robbery.flac", 227.0, artist="VXLPRT",
+                    title="Classic Velvet Robbery", album="Quiet Collateral", date="2013", picture=cover)
+        self.wrong_song_lyrics_web()
+        self.pass_result = ("", "", 0)
+        self.pass_tags = {"artist": "Tera feat. NOVA", "title": "Velvet glitcH", "album": "Velvet glitcH - Single",
+                          "date": "2011", "musicbrainz_trackid": "5e9aa203-4257-43a6-96c5-ac5b50b2af06"}
+        final, log = self.run_pipeline("VXLPRT - Classic Velvet Robbery.flac", expect_pass="kept_tags")
+        tags = read_tags(str(final))
+        self.assertEqual((tags["artist"], tags["title"], tags["album"], tags["date"], tags["lyrics"]),
+                         ("VXLPRT", "Classic Velvet Robbery", "Quiet Collateral", "2013", ""))
+        self.assertNotIn("musicbrainz_trackid", FLAC(final))
+        self.assertTrue(check_enrichment(final)["has_art"])
+        self.assertIn("[verify] rejected hybrid match 'Tera feat. NOVA - Velvet glitcH'", log)
+
+    def test_beets_fix_for_the_same_song_is_kept(self):
+        F.make_flac(self.work / "incoming" / "Pink Lantern - Quietly Fading.flac", 382.0,
+                    artist="pink lantern", title="Quietmly Fading")
+        self.web({})
+        self.pass_result = ("", "", 0)
+        self.pass_tags = {"artist": "Pink Lantern", "title": "Quietly Fading"}
+        final, log = self.run_pipeline("Pink Lantern - Quietly Fading.flac", expect_pass="hybrid")
+        self.assertEqual(read_tags(str(final))["title"], "Quietly Fading")
+        self.assertNotIn("[verify]", log)
+        self.assertNotIn("[identity]", log)
+
+    def test_filename_identity(self):
+        cases = {
+            "VXLPRT - Quiet Collateral - 04 Classic Velvet Robbery.flac":
+                {"artist": "VXLPRT", "title": "Classic Velvet Robbery"},
+            "04 - Pink Lantern - Unknown Song.flac": {"artist": "Pink Lantern", "title": "Unknown Song"},
+            "TOKYO LIGHTS 1986   - Asphalt Gliding.mp3": {"artist": "TOKYO LIGHTS 1986", "title": "Asphalt Gliding"},
+            "1 - Birds On The Wire (Part One) [2011 - Remaster].flac":
+                {"title": "Birds On The Wire (Part One) [2011 - Remaster]"},
+            "15 - Strangers On The Road.flac": {"title": "Strangers On The Road"},
+            "12. My Lonely Valentine.Flac": {"title": "My Lonely Valentine"},
+            "Seedling.flac": {"title": "Seedling"},
+            "07.flac": {},
+            "2_5312033152468788766.flac": {},
+            "VXLPRT_Strangers_Gone_(tunedump.com).mp3": {},
+        }
+        for name, expected in cases.items():
+            self.assertEqual(bot.filename_identity(name), expected, name)
+
+    def test_only_artists_contradicting_filename_and_album_artist_are_corrected(self):
+        def corrected(name, artist, title, albumartist):
+            tags = {"artist": artist, "title": title, "albumartist": albumartist}
+            return bot.corrected_identity(tags, bot.filename_identity(name))
+
+        fancy = "VXLPRT - Night Shift Office - 04 Put On Something Really Nice.flac"
+        self.assertEqual(corrected(fancy, "Lena Vogt", "something lovely (really meaning)", "VXLPRT"),
+                         {"artist": "VXLPRT", "title": "Put On Something Really Nice"})
+        self.assertEqual(corrected(fancy, "Various Artists", "Put On Something Really Nice", "vxlprt"),
+                         {"artist": "VXLPRT", "title": "Put On Something Really Nice"})
+        kept = [
+            # Real library names that don't follow "Artist - Title"
+            ("A1 - Waiting Around.flac", "Owen Marsh", "Waiting Around", "Owen Marsh"),
+            ("06. Glass Road - Remy Holloway.flac", "The Remy Holloway Experience", "Glass Road",
+             "The Remy Holloway Experience"),
+            ("6WHY01 27.The Why - Dana O_Malley.flac", "The Why", "Dana O'Malley", "The Why"),
+            ("Turn of Tide - Turn of Tide.flac", "Hornets", "Turn of Tide", "Hornets"),
+            ("Remy Holloway - Liberty _Harbor Fields Festival_ England_ August 30_ 1970_.flac",
+             "Remy Holloway", "Liberty", "Remy Holloway"),
+            # A title alone is no proof: the filename may carry a version or another name
+            ("VXLPRT - Night Shift Office - 05 Upswing.flac", "vxlprt", "Kindler", "VXLPRT"),
+            # Names that only differ by script or featured artists
+            ("Zima - Nochnaya smena.flac", "Зима", "Ночная смена", "Зима"),
+            ("Hoshizora - Ame no Ato.flac", "ホシゾラ", "雨のあと", "ホシゾラ"),
+            ("NOVA - Velvet glitcH.flac", "Tera feat. NOVA", "Velvet glitcH", "NOVA"),
+            # Nothing confirms the filename artist
+            ("Neonwave - Night Drive.mp3", "Somebody Else", "Night Drive", None),
+            ("Peter Lindqvist  Marcus Bell - Go Go Go.flac", "Marcus Bell & Peter Lindqvist",
+             "Go Go Go", "Various Artists"),
+        ]
+        for name, artist, title, albumartist in kept:
+            self.assertIsNone(corrected(name, artist, title, albumartist), name)
 
 
 if __name__ == "__main__":

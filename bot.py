@@ -21,7 +21,7 @@ from mutagen.id3 import APIC, ID3, ID3NoHeaderError, USLT
 from PIL import Image
 
 import lyrics
-from lyrics import artist_similarity, compact, fold, title_similarity
+from lyrics import artist_similarity, compact, fold, is_unknown_artist, title_similarity
 from manual_tagger import check_enrichment, duration_seconds
 
 Image.MAX_IMAGE_PIXELS = 25_000_000  # Protection against image decompression bombs
@@ -780,14 +780,155 @@ def extract_tags(path: Path) -> dict:
         "mb_trackid": meta.get("musicbrainz_trackid", [None])[0] if "musicbrainz_trackid" in meta else None,
     }
 
+# --- Track identity -----------------------------------------------------------
+# Library files are named "Artist - Title", "Artist - Album - 04 Title",
+# "04 - Artist - Title" or "04 - Title". An earlier bad match can leave tags that
+# name a different recording; searching with them only "confirms" them (a 100%
+# beets match) and fetches that song's lyrics. A filename that names the artist is
+# trusted over tags that contradict it, and a beets match that agrees with neither
+# the tags nor the filename is rolled back.
+
+IDENTITY_KEYS = ("title", "artist", "album", "albumartist", "date", "tracknumber", "discnumber", "genre")
+CONFLICT_MAX = 0.5  # names scoring below this are clearly different
+AGREE_MIN = 0.7     # a beets match must score at least this against a known name
+_FN_DASH = re.compile(r"\s+[-–—]\s+")
+_FN_TRACK = re.compile(r"^\d{1,3}(?:\s*[-._)]\s*|\s+)(?=\S)")
+_FN_NUMBER = re.compile(r"^\d{1,3}$")
+
+
+def _dash_parts(stem: str) -> list[str]:
+    """'1 - Pigs [2011 - Remaster]' -> ['1', 'Pigs [2011 - Remaster]']: dashes in brackets don't split."""
+    parts, start = [], 0
+    for m in _FN_DASH.finditer(stem):
+        before = stem[:m.start()]
+        if sum(map(before.count, "([{")) > sum(map(before.count, ")]}")):
+            continue
+        parts.append(stem[start:m.start()].strip())
+        start = m.end()
+    parts.append(stem[start:].strip())
+    return [p for p in parts if p]
+
+
+def filename_identity(name: str) -> dict:
+    """{'artist', 'title'} read from a library filename; what it can't tell is left out."""
+    stem = Path(name or "").stem.strip()
+    if "_" in stem and " " not in stem:  # "2_5312033152468788766", "Artist_Song_(site.com)"
+        return {}
+    parts = _dash_parts(stem)
+    if len(parts) == 3 and _FN_NUMBER.match(parts[0]):     # 04 - Artist - Title
+        artist, title = parts[1], parts[2]
+    elif len(parts) == 3 and _FN_TRACK.match(parts[2]):    # Artist - Album - 04 Title
+        artist, title = parts[0], parts[2]
+    elif len(parts) == 2:                                  # Artist - Title / 04 - Title
+        artist, title = (None, parts[1]) if _FN_NUMBER.match(parts[0]) else parts
+    elif len(parts) == 1:                                  # 04. Title / Title
+        artist, title = None, parts[0]
+    else:
+        return {}
+    title = _FN_TRACK.sub("", title).strip()
+    if not any(ch.isalpha() for ch in title):
+        return {}
+    out = {"title": title}
+    if artist and any(ch.isalpha() for ch in artist):
+        out["artist"] = artist
+    return out
+
+
+def _script(text: str) -> str:
+    """'latin', 'cyrillic' or 'other' by majority of letters ('' when there are none)."""
+    letters = [ch for ch in fold(text) if ch.isalpha()]
+    if not letters:
+        return ""
+    latin = sum(ch.isascii() for ch in letters)
+    cyrillic = sum("Ѐ" <= ch <= "ӿ" for ch in letters)
+    counts = {"latin": latin, "cyrillic": cyrillic, "other": len(letters) - latin - cyrillic}
+    return max(counts, key=counts.get)
+
+
+def _comparable(a: str, b: str) -> bool:
+    """Romaji can't be checked against kana, but Latin against Cyrillic can (transliteration)."""
+    sa, sb = _script(a), _script(b)
+    return bool(sa and sb) and (sa == sb or {sa, sb} == {"latin", "cyrillic"})
+
+
+def _name_score(a: str, b: str, score) -> float:
+    return max(score(a, b), score(b, a))
+
+
+def names_conflict(a: str, b: str, score) -> bool:
+    """Both names known, comparable and clearly different."""
+    return bool(a and b) and _comparable(a, b) and _name_score(a, b, score) < CONFLICT_MAX
+
+
+def names_agree(known, cand: str, score) -> bool:
+    """cand is close to one of the known names, or can't be compared with any of them."""
+    known = [k for k in known if k]
+    if not known:
+        return True
+    if not cand:
+        return False
+    comparable = [k for k in known if _comparable(k, cand)]
+    return not comparable or any(_name_score(k, cand, score) >= AGREE_MIN for k in comparable)
+
+
+def corrected_identity(tags: dict, fn: dict) -> dict | None:
+    """The filename's artist/title when the tags name a different recording, else None.
+
+    The filename alone is not enough ("A1 - Waiting Around", "06. Glass Road - Remy Holloway",
+    "Liberty _Harbor Fields Festival_"): the artist tag must contradict a filename artist
+    that the album artist confirms.
+    """
+    artist, albumartist = tags.get("artist"), tags.get("albumartist")
+    if not (fn.get("artist") and artist and albumartist) or is_unknown_artist(albumartist):
+        return None
+    confirmed = _comparable(fn["artist"], albumartist) \
+        and _name_score(fn["artist"], albumartist, artist_similarity) >= AGREE_MIN
+    if confirmed and names_conflict(fn["artist"], artist, artist_similarity):
+        return {"artist": fn["artist"], "title": fn["title"]}
+    return None
+
+
+def read_identity_tags(path: Path) -> dict:
+    meta = MutagenFile(path, easy=True)
+    return {k: list(meta[k]) for k in IDENTITY_KEYS if meta and k in meta}
+
+
+def restore_identity_tags(path: Path, saved: dict):
+    """Undo a rejected match: canonical tags only (drops its MusicBrainz IDs), saved identity back."""
+    clean_tags(path)
+    meta = MutagenFile(path, easy=True)
+    if meta is None:
+        return
+    for key in IDENTITY_KEYS:
+        if saved.get(key):
+            meta[key] = saved[key]
+        elif key in meta:
+            del meta[key]
+    meta.save()
+
+
+def drop_lyrics(path: Path):
+    audio = MutagenFile(path)
+    if audio is None or audio.tags is None:
+        return
+    if isinstance(audio.tags, ID3):
+        audio.tags.delall("USLT")
+        audio.tags.delall("SYLT")
+        audio.save(v2_version=3)
+        return
+    for key in [k for k in audio.tags.keys() if k.lower() in ("lyrics", "syncedlyrics", "\xa9lyr")]:
+        del audio.tags[key]
+    audio.save()
+
 async def run_tagging_pipeline(work_dir: Path, original_filename: str | None = None, verbose_all: bool = False) -> dict:
     in_dir = work_dir / "incoming"
     out_dir = work_dir / "processed"
     
     log_lines = []
     original_tags = {"artist": None, "title": None}
+    saved_tags, fn = {}, {}
     source_files = get_audio_files(in_dir)
-    
+
     orig_art_data, orig_art_mime = None, None
 
     if source_files:
@@ -796,7 +937,22 @@ async def run_tagging_pipeline(work_dir: Path, original_filename: str | None = N
         if src_meta:
             original_tags["artist"] = src_meta.get("artist", [None])[0]
             original_tags["title"] = src_meta.get("title", [None])[0]
-            
+
+        saved_tags = read_identity_tags(sf)
+        fn = filename_identity(original_filename or sf.name)
+        fixed = corrected_identity({**original_tags, "albumartist": (saved_tags.get("albumartist") or [None])[0]}, fn)
+        if fixed:
+            log_lines.append(f"[identity] tags name another song ({original_tags['artist']} - {original_tags['title']}); "
+                             f"using the filename: {fixed['artist']} - {fixed['title']}")
+            had_lyrics = check_enrichment(sf)
+            src_meta["artist"], src_meta["title"] = fixed["artist"], fixed["title"]
+            src_meta.save()
+            if had_lyrics["has_synced_lyrics"] or had_lyrics["has_unsynced_lyrics"]:
+                drop_lyrics(sf)
+                log_lines.append("[identity] removed the lyrics: they belong to that other song")
+            original_tags.update(fixed)
+            saved_tags.update(artist=[fixed["artist"]], title=[fixed["title"]])
+
         audio = MutagenFile(sf)
         if audio:
             if sf.suffix.lower() == ".flac" and getattr(audio, 'pictures', None):
@@ -862,8 +1018,25 @@ async def run_tagging_pipeline(work_dir: Path, original_filename: str | None = N
             matched_pass = "manual_fallback"
             log_lines.append(f"[manual_fallback] moved {len(moved)} file(s) using existing embedded tags")
 
+    albumartist = (saved_tags.get("albumartist") or [""])[0]
+    known_titles = [original_tags["title"], fn.get("title")]
+    known_artists = [original_tags["artist"], fn.get("artist"), None if is_unknown_artist(albumartist) else albumartist]
+
     processed_files = get_audio_files(out_dir)
     for final_file in processed_files:
+        if matched_pass not in (None, "asis", "manual_fallback"):
+            got = extract_tags(final_file)
+            wrong = ("title" if not names_agree(known_titles, got["title"], title_similarity)
+                     else "artist" if not names_agree(known_artists, got["artist"], artist_similarity) else None)
+            if wrong:
+                log_lines.append(f"[verify] rejected {matched_pass} match '{got['artist']} - {got['title']}': its {wrong} "
+                                 "matches neither the tags nor the filename; kept the original tags")
+                pre_clean_file(final_file)
+                restore_identity_tags(final_file, saved_tags)
+                if orig_art_data:
+                    embed_cover_art(final_file, orig_art_data, orig_art_mime)
+                matched_pass = "kept_tags"
+
         tags = extract_tags(final_file)
         artist = tags.get("artist") or "Unknown"
         title = tags.get("title")

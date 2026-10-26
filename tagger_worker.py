@@ -17,6 +17,7 @@ Jobs in, one JSON object per stdin line:
 """
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -66,7 +67,7 @@ for _name in ("tagger_bot", "beets"):
 
 _emit("WORKER_LOADING")
 from bot import run_tagging_pipeline  # noqa: E402  (~7s on Pi 1)
-from manual_tagger import check_enrichment  # noqa: E402
+from manual_tagger import get_cover  # noqa: E402
 _emit("WORKER_READY")
 
 
@@ -103,8 +104,13 @@ def _lyrics_state(path):
         return "unknown", 0
 
 
-def _has_cover(path):
-    return check_enrichment(path)["has_art"]
+def _cover_digest(path):
+    """md5 of the embedded cover ('' when none), so a replaced cover shows as changed."""
+    try:
+        data, _mime = get_cover(str(path))
+    except Exception:
+        return ""
+    return hashlib.md5(data).hexdigest() if data else ""
 
 
 def _read_snapshot(path):
@@ -123,7 +129,7 @@ def _read_snapshot(path):
     state, chars = _lyrics_state(path)
     snap["lyrics"] = state
     snap["lyrics_chars"] = chars
-    snap["cover"] = _has_cover(path)
+    snap["cover"] = _cover_digest(path)
     return snap
 
 
@@ -185,6 +191,8 @@ def _format_changes(name, before, after):
         else:
             old = "present" if before["cover"] else "missing"
             new = "present" if after["cover"] else "missing"
+            if before["cover"] and after["cover"] and before["cover"] != after["cover"]:
+                new = "another image"
         mark = "(unchanged)" if old == new else ("(ADDED)" if key == "lyrics" and before["lyrics"] == "none" else "(CHANGED)")
         lines.append("  %-6s: %s -> %s %s" % (label, old, new, mark))
     return lines
