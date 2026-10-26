@@ -1,79 +1,201 @@
-import os
+import io
+import re
 from pathlib import Path
-from mutagen import File as MutagenFile
-from mutagen.flac import FLAC
-from mutagen.mp3 import MP3
-from mutagen.id3 import ID3, TIT2, TPE1, TALB, USLT
-from mutagen.mp4 import MP4, MP4Cover
-import mutagen.id3
 
+from mutagen import File as MutagenFile
+from mutagen.flac import FLAC, Picture
+from mutagen.id3 import APIC, TALB, TCON, TDRC, TIT2, TPE1, TPE2, TPOS, TRCK, USLT
+from mutagen.mp3 import MP3
+from mutagen.mp4 import MP4, MP4Cover
+
+# Always written by the editor (an empty value clears the field).
+FIELDS = ("title", "artist", "album", "lyrics")
+# Written only when the request carries them, so older clients keep working.
+EXTRA_FIELDS = ("albumartist", "date", "tracknumber", "discnumber", "genre")
+
+ID3_FRAMES = {"title": TIT2, "artist": TPE1, "album": TALB, "albumartist": TPE2,
+              "date": TDRC, "tracknumber": TRCK, "discnumber": TPOS, "genre": TCON}
 # iTunes-style atoms used by .m4a files
-MP4_KEYS = {"title": "\xa9nam", "artist": "\xa9ART", "album": "\xa9alb", "lyrics": "\xa9lyr"}
+MP4_KEYS = {"title": "\xa9nam", "artist": "\xa9ART", "album": "\xa9alb", "lyrics": "\xa9lyr",
+            "albumartist": "aART", "date": "\xa9day", "genre": "\xa9gen"}
+MP4_PAIRS = {"tracknumber": "trkn", "discnumber": "disk"}
+
+LRC_RE = re.compile(r"\[\d{2}:\d{2}\.\d{2,3}\]")
+NUMBER_PAIR_RE = re.compile(r"^\s*(\d+)\s*(?:/\s*(\d+)\s*)?$")
+
+
+def _ext(path) -> str:
+    return Path(path).suffix.lower()
+
+
+def _text(value) -> str:
+    return "" if value is None else str(value)
+
+
+def inspect_audio(path, audio=None):
+    """(status, tags) for the library list from a single Mutagen open.
+
+    status: has_art / has_synced_lyrics / has_unsynced_lyrics
+    tags:   title / artist / album
+    Unreadable files report everything as missing instead of raising.
+    """
+    status = {"has_art": False, "has_synced_lyrics": False, "has_unsynced_lyrics": False}
+    tags = {"title": "", "artist": "", "album": ""}
+    try:
+        audio = audio if audio is not None else MutagenFile(path)
+    except Exception:
+        audio = None
+    if audio is None:
+        return status, tags
+    ext = _ext(path)
+    texts = []
+    try:
+        if ext == ".flac":
+            status["has_art"] = bool(audio.pictures)
+            if audio.tags:
+                texts = [v for k, values in audio.tags.items() if k.lower() in ("lyrics", "syncedlyrics")
+                         for v in values]
+                for key in tags:
+                    tags[key] = _text(audio.get(key, [""])[0])
+        elif ext == ".mp3":
+            id3 = audio.tags
+            if id3:
+                status["has_art"] = any(k.startswith("APIC") for k in id3.keys())
+                for frame in id3.values():
+                    fid = getattr(frame, "FrameID", "")
+                    if fid == "SYLT":
+                        status["has_synced_lyrics"] = True
+                    elif fid == "USLT":
+                        texts.append(frame.text)
+                for key, frame_cls in (("title", TIT2), ("artist", TPE1), ("album", TALB)):
+                    text = getattr(id3.get(frame_cls.__name__), "text", None)
+                    if text:
+                        tags[key] = _text(text[0])
+        elif ext == ".m4a":
+            mp4 = audio.tags
+            if mp4:
+                status["has_art"] = bool(mp4.get("covr"))
+                texts = list(mp4.get(MP4_KEYS["lyrics"]) or [])
+                for key in tags:
+                    tags[key] = _text((mp4.get(MP4_KEYS[key]) or [""])[0])
+        else:
+            easy = MutagenFile(path, easy=True)
+            if easy:
+                texts = list(easy.get("lyrics") or [])
+                for key in tags:
+                    tags[key] = _text((easy.get(key) or [""])[0])
+    except Exception:
+        pass
+    for value in texts:
+        value = _text(value)
+        if LRC_RE.search(value):
+            status["has_synced_lyrics"] = True
+        elif value.strip():
+            status["has_unsynced_lyrics"] = True
+    return status, tags
+
+
+def check_enrichment(path) -> dict:
+    return inspect_audio(path)[0]
+
+
+def duration_seconds(path):
+    try:
+        audio = MutagenFile(path)
+        length = audio.info.length if audio is not None else 0
+    except Exception:
+        return None
+    return float(length) if length and length > 0 else None
+
+
+def _number_pair(value: str):
+    if not value.strip():
+        return None
+    m = NUMBER_PAIR_RE.match(value)
+    if not m:
+        raise ValueError(f"'{value}' is not a valid number (use 3 or 3/12).")
+    return int(m.group(1)), int(m.group(2) or 0)
+
 
 def read_tags(path: str):
-    res = {
-        "title": "",
-        "artist": "",
-        "album": "",
-        "lyrics": ""
-    }
-    
-    if path.lower().endswith('.flac'):
+    res = dict.fromkeys(FIELDS + EXTRA_FIELDS, "")
+    ext = _ext(path)
+    if ext == ".flac":
         audio = FLAC(path)
-        res["title"] = audio.get("title", [""])[0]
-        res["artist"] = audio.get("artist", [""])[0]
-        res["album"] = audio.get("album", [""])[0]
-        res["lyrics"] = audio.get("lyrics", [""])[0]
-    elif path.lower().endswith('.mp3'):
+        for key in res:
+            res[key] = audio.get(key, [""])[0]
+        if not res["lyrics"]:
+            res["lyrics"] = audio.get("syncedlyrics", [""])[0]
+    elif ext == ".mp3":
         audio = MP3(path)
         if audio.tags:
-            res["title"] = audio.tags.get("TIT2", TIT2(encoding=3, text=[""])).text[0]
-            res["artist"] = audio.tags.get("TPE1", TPE1(encoding=3, text=[""])).text[0]
-            res["album"] = audio.tags.get("TALB", TALB(encoding=3, text=[""])).text[0]
-            
-            uslt_frames = [frame for frame in audio.tags.values() if isinstance(frame, USLT)]
+            for key, frame_cls in ID3_FRAMES.items():
+                frame = audio.tags.get(frame_cls.__name__)
+                if frame is not None and frame.text:
+                    res[key] = frame.genres[0] if key == "genre" and frame.genres else _text(frame.text[0])
+            uslt_frames = audio.tags.getall("USLT")
             if uslt_frames:
                 res["lyrics"] = uslt_frames[0].text
-    elif path.lower().endswith('.m4a'):
+    elif ext == ".m4a":
         audio = MP4(path)
         if audio.tags:
-            for field, key in MP4_KEYS.items():
-                values = audio.tags.get(key)
+            for key, atom in MP4_KEYS.items():
+                values = audio.tags.get(atom)
                 if values:
-                    res[field] = str(values[0])
-
+                    res[key] = _text(values[0])
+            for key, atom in MP4_PAIRS.items():
+                values = audio.tags.get(atom)
+                if values:
+                    num, total = values[0]
+                    res[key] = f"{num}/{total}" if total else _text(num)
     return res
 
+
 def write_tags(path: str, data: dict):
-    if path.lower().endswith('.flac'):
+    values = {key: _text(data.get(key, "")) for key in FIELDS}
+    values.update({key: _text(data[key]).strip() for key in EXTRA_FIELDS if key in data})
+    for key in MP4_PAIRS:
+        if key in values:
+            _number_pair(values[key])
+    ext = _ext(path)
+    if ext == ".flac":
         audio = FLAC(path)
-        audio["title"] = [data.get("title", "")]
-        audio["artist"] = [data.get("artist", "")]
-        audio["album"] = [data.get("album", "")]
-        audio["lyrics"] = [data.get("lyrics", "")]
+        for key, value in values.items():
+            if value or key in FIELDS:
+                audio[key] = [value]
+            else:
+                audio.pop(key, None)
         audio.save()
-    elif path.lower().endswith('.mp3'):
+    elif ext == ".mp3":
         audio = MP3(path)
         if audio.tags is None:
             audio.add_tags()
-        
-        audio.tags.add(TIT2(encoding=3, text=data.get("title", "")))
-        audio.tags.add(TPE1(encoding=3, text=data.get("artist", "")))
-        audio.tags.add(TALB(encoding=3, text=data.get("album", "")))
-        
-        audio.tags.delall("USLT")
-        audio.tags.add(USLT(encoding=3, lang='eng', desc='', text=data.get("lyrics", "")))
+        for key, value in values.items():
+            if key == "lyrics":
+                audio.tags.delall("USLT")
+                audio.tags.add(USLT(encoding=3, lang="eng", desc="", text=value))
+            elif value or key in FIELDS:
+                audio.tags.add(ID3_FRAMES[key](encoding=3, text=value))
+            else:
+                audio.tags.delall(ID3_FRAMES[key].__name__)
         audio.save()
-    elif path.lower().endswith('.m4a'):
+    elif ext == ".m4a":
         audio = MP4(path)
         if audio.tags is None:
             audio.add_tags()
-        for field, key in MP4_KEYS.items():
-            audio.tags[key] = [data.get(field, "")]
+        for key, value in values.items():
+            if key in MP4_PAIRS:
+                pair = _number_pair(value)
+                if pair:
+                    audio.tags[MP4_PAIRS[key]] = [pair]
+                else:
+                    audio.tags.pop(MP4_PAIRS[key], None)
+            elif value or key in FIELDS:
+                audio.tags[MP4_KEYS[key]] = [value]
+            else:
+                audio.tags.pop(MP4_KEYS[key], None)
         audio.save()
 
-from mutagen.flac import Picture
-from mutagen.id3 import APIC
 
 # --- Canonical album-art constraints (Spotify/Apple/MusicBrainz compatible) ---
 # Square art, JPEG/PNG, 300px min, 3000px max, <=5MB upload, normalized to <=1000px.
@@ -86,12 +208,12 @@ ALLOWED_MIMES = ("image/jpeg", "image/png", "image/webp")
 
 try:
     from PIL import Image
-    import io as _io
     HAS_PIL = True
 except ImportError:  # keep Pi1 dashboard working without Pillow
     HAS_PIL = False
 
-def _sniff_mime(image_bytes: bytes) -> str | None:
+
+def _sniff_mime(image_bytes: bytes):
     if image_bytes[:3] == b"\xff\xd8\xff":
         return "image/jpeg"
     if image_bytes[:8] == b"\x89PNG\r\n\x1a\n":
@@ -121,25 +243,24 @@ def validate_and_normalize_cover(image_bytes: bytes, mime_type: str):
         )
 
     claimed = (mime_type or "").split(";")[0].strip().lower()
+    if claimed == "image/jpg":  # alias some browsers send
+        claimed = "image/jpeg"
     if claimed not in ALLOWED_MIMES:
         raise ValueError(f"Unsupported type '{claimed}'. Use JPEG, PNG or WebP.")
 
+    # Trust actual content over the claimed content-type.
     sniffed = _sniff_mime(image_bytes)
     if sniffed is None:
         raise ValueError("File is not a valid JPEG/PNG/WebP image.")
-    # Trust actual content over the claimed content-type, except allow
-    # browsers that send image/jpg alias.
-    if claimed in ("image/jpg",):
-        claimed = "image/jpeg"
 
     if not HAS_PIL:
         # Lightweight fallback for constrained hardware: no resize, keep bytes.
         return image_bytes, sniffed
 
     try:
-        img = Image.open(_io.BytesIO(image_bytes))
+        img = Image.open(io.BytesIO(image_bytes))
         img.verify()
-        img = Image.open(_io.BytesIO(image_bytes))  # reopen after verify()
+        img = Image.open(io.BytesIO(image_bytes))  # reopen after verify()
     except Exception:
         raise ValueError("Corrupt or unreadable image.")
 
@@ -164,7 +285,7 @@ def validate_and_normalize_cover(image_bytes: bytes, mime_type: str):
         img = img.resize((TARGET_COVER_SIZE, TARGET_COVER_SIZE), Image.LANCZOS)
 
     has_alpha = img.mode in ("RGBA", "LA")
-    out = _io.BytesIO()
+    out = io.BytesIO()
     if sniffed == "image/png" and has_alpha:
         img.save(out, format="PNG", optimize=True)
         return out.getvalue(), "image/png"
@@ -185,9 +306,8 @@ def make_thumbnail(image_bytes: bytes, mime: str, size: int = THUMB_SIZE):
     """Return a small square JPEG thumbnail for list views."""
     if not HAS_PIL:
         return image_bytes, mime
-    import io as _io
     try:
-        img = Image.open(_io.BytesIO(image_bytes))
+        img = Image.open(io.BytesIO(image_bytes))
         # JPEG only: let libjpeg decode at 1/2..1/8 scale instead of the full
         # 1000px+ image. Much less CPU and RAM on a Pi 1.
         img.draft("RGB", (size * 2, size * 2))
@@ -197,24 +317,26 @@ def make_thumbnail(image_bytes: bytes, mime: str, size: int = THUMB_SIZE):
         img = img.crop(((w - side) // 2, (h - side) // 2,
                         (w + side) // 2, (h + side) // 2))
         img = img.resize((size, size), Image.LANCZOS)
-        out = _io.BytesIO()
+        out = io.BytesIO()
         img.save(out, format="JPEG", quality=75, optimize=True)
         return out.getvalue(), "image/jpeg"
     except Exception:
         return image_bytes, mime
 
+
 def get_cover(path: str):
-    if path.lower().endswith('.flac'):
+    ext = _ext(path)
+    if ext == ".flac":
         audio = FLAC(path)
         if audio.pictures:
             return audio.pictures[0].data, audio.pictures[0].mime
-    elif path.lower().endswith('.mp3'):
+    elif ext == ".mp3":
         audio = MP3(path)
         if audio.tags:
             for tag in audio.tags.values():
                 if isinstance(tag, APIC):
                     return tag.data, tag.mime
-    elif path.lower().endswith('.m4a'):
+    elif ext == ".m4a":
         audio = MP4(path)
         covers = audio.tags.get("covr") if audio.tags else None
         if covers:
@@ -222,33 +344,27 @@ def get_cover(path: str):
             return bytes(covers[0]), mime
     return None, None
 
+
 def set_cover(path: str, image_bytes: bytes, mime_type: str):
-    if path.lower().endswith('.flac'):
+    ext = _ext(path)
+    if ext == ".flac":
         audio = FLAC(path)
         pic = Picture()
-        pic.type = 3 # Cover (front)
+        pic.type = 3  # Cover (front)
         pic.mime = mime_type
         pic.desc = 'Cover'
         pic.data = image_bytes
         audio.clear_pictures()
         audio.add_picture(pic)
         audio.save()
-    elif path.lower().endswith('.mp3'):
+    elif ext == ".mp3":
         audio = MP3(path)
         if audio.tags is None:
             audio.add_tags()
         audio.tags.delall("APIC")
-        audio.tags.add(
-            APIC(
-                encoding=3, # utf-8
-                mime=mime_type,
-                type=3, # front cover
-                desc='Cover',
-                data=image_bytes
-            )
-        )
+        audio.tags.add(APIC(encoding=3, mime=mime_type, type=3, desc='Cover', data=image_bytes))
         audio.save()
-    elif path.lower().endswith('.m4a'):
+    elif ext == ".m4a":
         # MP4 cover atoms only support JPEG and PNG (WebP is converted to JPEG upstream).
         audio = MP4(path)
         if audio.tags is None:

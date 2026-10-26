@@ -1,85 +1,106 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
-    <title>Music Sync Dashboard</title>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Music Sync</title>
     <style>
-        body { font-family: sans-serif; background: #121212; color: #fff; padding: 20px; }
-        table { width: 100%; border-collapse: collapse; margin-top: 20px; }
-        th, td { padding: 10px; border-bottom: 1px solid #333; text-align: left; }
-        .btn { padding: 5px 10px; background: #1db954; color: black; border: none; cursor: pointer; border-radius: 3px; font-weight: bold;}
-        .btn:hover { background: #1ed760; }
-        .tag-status { padding: 2px 5px; border-radius: 3px; font-size: 0.8em; margin-right: 5px; }
-        .status-yes { background: #1db954; color: black; }
-        .status-no { background: #b91d1d; color: white; }
-        .cover-wrap { position: relative; width: 48px; height: 48px; border-radius: 4px; overflow: hidden; background: #2a2a2a; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+        {% include "_theme.css" %}
+        .top { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+        .chips { display: flex; gap: 8px; flex-wrap: wrap; margin: 14px 0 4px; align-items: center; }
+        .chip { padding: 5px 11px; border-radius: 999px; border: 1px solid var(--line2); background: var(--panel); color: var(--text); text-decoration: none; font-size: 0.88em; }
+        .chip b { color: var(--green); margin-left: 4px; }
+        .chip.on { border-color: var(--green); background: #183018; }
+        .chip.folder { border-style: dashed; }
+        .searchbar { display: flex; gap: 8px; align-items: center; margin-top: 10px; flex-wrap: wrap; }
+        .searchbar input[type="search"] { flex: 1; min-width: 220px; }
+        .searchbar label { display: inline-flex; align-items: center; gap: 4px; font-size: 0.9em; }
+        .searchbar select { padding: 6px; }
+        .meta { color: var(--muted); font-size: 0.9em; margin-top: 8px; }
+        .selbar { display: flex; gap: 8px; align-items: center; margin: 12px 0 0; flex-wrap: wrap; background: var(--panel); border: 1px solid var(--line2); border-radius: 6px; padding: 8px 12px; }
+        .selbar .sep { flex: 1; }
+        table.lib { width: 100%; border-collapse: collapse; margin-top: 14px; }
+        .lib th, .lib td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: middle; }
+        .lib th { color: var(--muted); font-weight: 600; font-size: 0.85em; }
+        .lib tr.dir td { background: #182818; border-top: 2px solid var(--green); border-bottom: 1px solid var(--green); padding: 8px 14px; font-weight: bold; font-size: 1.05em; }
+        .lib tr.dir a { color: var(--green); text-decoration: none; }
+        .lib tr.dir a:hover { text-decoration: underline; }
+        .lib tr.track:hover td { background: #181818; }
+        .lib tr.track.busy td { background: #201c10; }
+        .actions { display: flex; gap: 5px; flex-wrap: wrap; }
+        .cover-wrap { position: relative; width: 48px; height: 48px; border-radius: 4px; overflow: hidden; background: var(--field); display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
         /* Laid over the placeholder, invisible until loaded: keeps a layout box so loading="lazy" works */
         .cover-thumb { position: absolute; inset: 0; width: 48px; height: 48px; object-fit: cover; display: block; opacity: 0; }
-        .cover-placeholder { width: 48px; height: 48px; display: flex; align-items: center; justify-content: center; font-size: 22px; color: #777; }
-        .searchbar { display: flex; gap: 8px; align-items: center; margin-top: 10px; flex-wrap: wrap; }
-        .searchbar input[type="text"] { flex: 1; min-width: 240px; padding: 8px 10px; background: #2a2a2a; border: 1px solid #444; color: #fff; border-radius: 4px; }
-        .pager { display: flex; gap: 6px; align-items: center; margin: 16px 0; flex-wrap: wrap; }
-        .pager a, .pager span.cur { padding: 5px 10px; border-radius: 3px; border: 1px solid #444; text-decoration: none; color: #fff; background: #2a2a2a; }
-        .pager span.cur { background: #1db954; color: #000; border-color: #1db954; font-weight: bold; }
-        .pager a:hover { background: #3a3a3a; }
-        .meta { color: #aaa; font-size: 0.9em; margin-top: 8px; }
+        .cover-placeholder { font-size: 22px; color: var(--dim); }
+        .fname { word-break: break-word; }
         .tagsub { color: #888; font-size: 0.85em; margin-top: 3px; }
-        .status-run { background: #b98a1d; color: black; }
+        .pager { display: flex; gap: 6px; align-items: center; margin: 16px 0; flex-wrap: wrap; }
+        .pager a, .pager span.cur { padding: 5px 10px; border-radius: 3px; border: 1px solid var(--line2); text-decoration: none; color: var(--text); background: var(--field); }
+        .pager span.cur { background: var(--green); color: #000; border-color: var(--green); font-weight: bold; }
+        .pager a:hover { background: #3a3a3a; }
+        input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--green); cursor: pointer; }
         .tagmodal { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.7); z-index: 50; align-items: center; justify-content: center; padding: 20px; }
         .tagmodal.open { display: flex; }
-        .tagdialog { background: #1e1e1e; border: 1px solid #444; border-radius: 8px; max-width: 720px; width: 100%; padding: 16px; }
+        .tagdialog { background: var(--panel); border: 1px solid var(--line2); border-radius: 8px; max-width: 760px; width: 100%; padding: 16px; }
         .taghead { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; font-size: 1.1em; }
-        .taglog { background: #0d0d0d; border: 1px solid #333; border-radius: 4px; padding: 10px; max-height: 50vh; overflow-y: auto; white-space: pre-wrap; word-break: break-word; font-size: 0.85em; color: #ddd; margin: 0; }
-        .tagfoot { display: flex; gap: 8px; margin-top: 10px; }
-        .selbar { display: flex; gap: 10px; align-items: center; margin: 12px 0 0 0; flex-wrap: wrap; background: #1e1e1e; border: 1px solid #444; border-radius: 6px; padding: 8px 12px; }
-        .status-queue { background: #2a6db9; color: #fff; }
-        .status-cancel { background: #555; color: #fff; }
-        input[type="checkbox"] { width: 16px; height: 16px; accent-color: #1db954; cursor: pointer; }
-        .queuepanel { position: fixed; right: 16px; bottom: 16px; width: min(430px, calc(100vw - 32px)); background: #1e1e1e; border: 1px solid #444; border-radius: 8px; z-index: 40; box-shadow: 0 8px 30px rgba(0,0,0,0.5); }
-        .queuehead { display: flex; align-items: center; justify-content: space-between; padding: 10px 12px; cursor: pointer; user-select: none; }
-        .queuebody { max-height: 52vh; overflow-y: auto; border-top: 1px solid #333; padding: 8px 12px; display: flex; flex-direction: column; gap: 8px; }
-        .queuepanel.collapsed .queuebody { display: none; }
-        .qjob { background: #141414; border: 1px solid #333; border-radius: 6px; padding: 8px; }
+        #tagLog { max-height: 55vh; }
+        .tagfoot { display: flex; gap: 8px; margin: 10px 0 6px; }
+        .queuepanel { position: fixed; right: 16px; bottom: 16px; width: min(440px, calc(100vw - 32px)); background: var(--panel); border: 1px solid var(--line2); border-radius: 8px; z-index: 40; box-shadow: 0 8px 30px rgba(0,0,0,0.5); }
+        .queuehead { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; cursor: pointer; user-select: none; }
+        .queuebody { max-height: 52vh; overflow-y: auto; border-top: 1px solid var(--line); padding: 8px 12px; display: flex; flex-direction: column; gap: 8px; }
+        .queuepanel.collapsed .queuebody, .queuepanel.collapsed .queuetools { display: none; }
+        .queuetools { display: flex; justify-content: flex-end; gap: 8px; padding: 6px 12px 0; }
+        .qjob { background: #141414; border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
         .qtop { display: flex; align-items: center; gap: 8px; }
         .qname { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.9em; }
         .qtail { color: #888; font-size: 0.8em; margin-top: 4px; white-space: pre-wrap; word-break: break-word; }
-        pre.qlog { background: #0d0d0d; border: 1px solid #333; border-radius: 4px; padding: 8px; max-height: 30vh; overflow-y: auto; white-space: pre-wrap; word-break: break-word; font-size: 0.8em; color: #ddd; margin: 6px 0 0 0; }
-        .qbtn { background: none; border: none; color: #1db954; cursor: pointer; font-size: 0.85em; padding: 0; }
-        .qbtn.danger { color: #ff6b6b; }
-        .qempty { color: #888; font-size: 0.9em; text-align: center; padding: 12px; }
+        .qrow { margin-top: 4px; display: flex; gap: 12px; }
+        pre.qlog { max-height: 30vh; margin-top: 6px; }
+        .qbtn { background: none; border: none; color: var(--green); cursor: pointer; font-size: 0.85em; padding: 0; }
+        .qbtn.danger { color: var(--red-hi); }
+        td.st { white-space: nowrap; }
+        td.st .pill { margin-right: 3px; }
+        .pill.no { background: #3a1616; color: #ff8a8a; }
+        @media (max-width: 760px) {
+            body { padding: 12px 10px 90px; }
+            .lib th, .lib td { padding: 6px 5px; }
+            td.st { white-space: normal; }
+            td.st .pill { display: inline-block; margin: 0 3px 3px 0; }
+        }
     </style>
 </head>
 <body>
-    <h1>Music Sync Control Plane</h1>
-    <h2>Library</h2>
+    <div class="top">
+        <h1>Music Sync <span class="muted">control plane</span></h1>
+        <span class="muted" style="font-size:0.85em;">Press <kbd>/</kbd> to search</span>
+    </div>
+
+    {% set status_filter = (art_filter, synced_filter, plain_filter) %}
+    <nav class="chips">
+        <a class="chip{% if status_filter == ('', '', '') %} on{% endif %}" href="{{ link(art='', synced='', plain='', page=1) }}">All<b>{{ stats.total }}</b></a>
+        <a class="chip{% if status_filter == ('no', '', '') %} on{% endif %}" href="{{ link(art='no', synced='', plain='', page=1) }}">Missing art<b>{{ stats.known - stats.art }}</b></a>
+        <a class="chip{% if status_filter == ('', 'no', 'no') %} on{% endif %}" href="{{ link(art='', synced='no', plain='no', page=1) }}">No lyrics<b>{{ stats.no_lyrics }}</b></a>
+        <a class="chip{% if status_filter == ('', 'no', 'yes') %} on{% endif %}" href="{{ link(art='', synced='no', plain='yes', page=1) }}">Plain only<b>{{ stats.plain }}</b></a>
+        <a class="chip{% if status_filter == ('', 'yes', '') %} on{% endif %}" href="{{ link(art='', synced='yes', plain='', page=1) }}">Synced<b>{{ stats.synced }}</b></a>
+        {% if folder %}<a class="chip folder on" href="{{ link(dir='', page=1) }}" title="Show all folders">📁 {{ 'Root Directory' if folder == '.' else folder }} ✕</a>{% endif %}
+        {% if stats.known < stats.total %}<span class="muted" style="font-size:0.8em;">counts cover {{ stats.known }} of {{ stats.total }} files read so far</span>{% endif %}
+    </nav>
+
     <form class="searchbar" method="get" action="/">
-        <input type="text" name="q" value="{{ q }}" placeholder="Search filename, title, artist, album..." />
-        <label style="display:inline-flex; align-items:center; gap:4px; font-size:0.9em; margin-left:4px;">
-            Art:
-            <select name="art" style="background:#2a2a2a; color:#fff; border:1px solid #444; padding:6px; border-radius:4px;">
-                <option value="" {% if not art_filter %}selected{% endif %}>All</option>
-                <option value="yes" {% if art_filter == 'yes' %}selected{% endif %}>Yes</option>
-                <option value="no" {% if art_filter == 'no' %}selected{% endif %}>No</option>
+        <input type="search" id="q" name="q" value="{{ q }}" placeholder="Search filename, title, artist, album..." />
+        {% if folder %}<input type="hidden" name="dir" value="{{ folder }}" />{% endif %}
+        {% for name, label, current in (('art', 'Art', art_filter), ('synced', 'Synced LRC', synced_filter), ('plain', 'Plain LRC', plain_filter)) %}
+        <label>{{ label }}:
+            <select name="{{ name }}">
+                <option value="" {% if not current %}selected{% endif %}>All</option>
+                <option value="yes" {% if current == 'yes' %}selected{% endif %}>Yes</option>
+                <option value="no" {% if current == 'no' %}selected{% endif %}>No</option>
             </select>
         </label>
-        <label style="display:inline-flex; align-items:center; gap:4px; font-size:0.9em; margin-left:4px;">
-            Synced LRC:
-            <select name="synced" style="background:#2a2a2a; color:#fff; border:1px solid #444; padding:6px; border-radius:4px;">
-                <option value="" {% if not synced_filter %}selected{% endif %}>All</option>
-                <option value="yes" {% if synced_filter == 'yes' %}selected{% endif %}>Yes</option>
-                <option value="no" {% if synced_filter == 'no' %}selected{% endif %}>No</option>
-            </select>
-        </label>
-        <label style="display:inline-flex; align-items:center; gap:4px; font-size:0.9em; margin-left:4px;">
-            Plain LRC:
-            <select name="plain" style="background:#2a2a2a; color:#fff; border:1px solid #444; padding:6px; border-radius:4px;">
-                <option value="" {% if not plain_filter %}selected{% endif %}>All</option>
-                <option value="yes" {% if plain_filter == 'yes' %}selected{% endif %}>Yes</option>
-                <option value="no" {% if plain_filter == 'no' %}selected{% endif %}>No</option>
-            </select>
-        </label>
+        {% endfor %}
         <button class="btn" type="submit">Filter</button>
-        {% if q or art_filter or synced_filter or plain_filter %}
-        <a href="/" class="btn" style="text-decoration:none; background:#2a2a2a; color:#fff; border:1px solid #444;">Reset</a>
+        {% if q or art_filter or synced_filter or plain_filter or folder %}
+        <a href="/" class="btn ghost">Reset</a>
         {% endif %}
     </form>
     <div class="meta">
@@ -92,92 +113,55 @@
     <div class="selbar">
         <span id="selCount">0 selected</span>
         <button class="btn" id="runSelBtn" onclick="runSelected()">Run Tagger for selected</button>
-        <button class="btn" style="background:#2a2a2a; color:#fff; border:1px solid #444;" onclick="clearSelection()">Clear</button>
-        <button class="btn" style="background:#b91d1d; color:#fff; border:1px solid #ff4d4d;" id="delSelBtn" onclick="deleteSelected()">Delete selected</button>
+        <button class="btn ghost" onclick="clearSelection()">Clear</button>
+        <span class="muted" style="font-size:0.85em;">Select on page:</span>
+        <button class="btn ghost small" onclick="selectWhere(r => !flagOf(r, 1) && !flagOf(r, 2))">no lyrics</button>
+        <button class="btn ghost small" onclick="selectWhere(r => !flagOf(r, 1))">not synced</button>
+        <button class="btn ghost small" onclick="selectWhere(r => !flagOf(r, 0))">no art</button>
+        <span class="sep"></span>
+        <button class="btn danger" id="delSelBtn" onclick="deleteSelected()">Delete selected</button>
     </div>
-    <table>
+    <table class="lib">
+        <thead>
         <tr>
             <th><input type="checkbox" id="selAll" title="Select all on this page" /></th>
-            <th>Cover</th>
+            <th class="cover-col">Cover</th>
             <th>File</th>
-            <th>Art</th>
-            <th>Synced LRC</th>
-            <th>Plain LRC</th>
+            <th>Status</th>
             <th>Actions</th>
         </tr>
+        </thead>
+        <tbody>
         {% set ns = namespace(current_dir=None) %}
         {% for f in files %}
         {% if f.dir != ns.current_dir %}
         {% set ns.current_dir = f.dir %}
-        <tr style="background: #182818; border-top: 2px solid #1db954; border-bottom: 1px solid #1db954;">
-            <td colspan="7" style="padding: 10px 14px; font-weight: bold; color: #1db954; font-size: 1.15em;">
-                📁 {{ f.dir if f.dir != '.' else 'Root Directory' }}
-            </td>
+        <tr class="dir">
+            <td colspan="5"><a href="{{ link(dir=f.dir, page=1) }}" title="Show only this folder">📁 {{ f.dir if f.dir != '.' else 'Root Directory' }}</a></td>
         </tr>
         {% endif %}
-        <tr>
-            <td><input type="checkbox" class="rowsel" data-path="{{ f.rel_path }}" /></td>
-            <td>
-                <div class="cover-wrap">
-                    <img class="cover-thumb" src="/api/cover?path={{ f.rel_path | urlencode }}&amp;thumb=1" alt="" loading="lazy" onerror="this.remove();" onload="this.style.opacity='1';" />
-                    <div class="cover-placeholder">&#127925;</div>
-                </div>
-            </td>
-            <td>
-                <div>{{ f.name }}</div>
-                {% if f.artist or f.title or f.album %}
-                <div class="tagsub">{{ f.artist }}{% if f.artist and f.title %} — {% endif %}{{ f.title }}{% if (f.artist or f.title) and f.album %} [{{ f.album }}]{% elif f.album %}{{ f.album }}{% endif %}</div>
-                {% endif %}
-            </td>
-            <td>
-                {% if f.status.has_art %}
-                <span class="tag-status status-yes">Yes</span>
-                {% else %}
-                <span class="tag-status status-no">No</span>
-                {% endif %}
-            </td>
-            <td>
-                {% if f.status.has_synced_lyrics %}
-                <span class="tag-status status-yes">Yes</span>
-                {% else %}
-                <span class="tag-status status-no">No</span>
-                {% endif %}
-            </td>
-            <td>
-                {% if f.status.has_unsynced_lyrics %}
-                <span class="tag-status status-yes">Yes</span>
-                {% else %}
-                <span class="tag-status status-no">No</span>
-                {% endif %}
-            </td>
-            <td>
-                <button class="btn" data-path="{{ f.rel_path }}" onclick="tagFile(this)">Run Tagger</button>
-                <a href="/edit?path={{ f.rel_path | urlencode }}" class="btn" style="text-decoration:none; background:#2a2a2a; color:#fff; border:1px solid #444; margin-left:5px;">Edit</a>
-                <button class="btn" style="background:#b91d1d; color:#fff; border:1px solid #ff4d4d; margin-left:5px;" data-path="{{ f.rel_path }}" onclick="deleteFile(this)">Delete</button>
-            </td>
+        <tr class="track" data-path="{{ f.rel_path }}" data-s="{{ f.flags }}">
+            <td><input type="checkbox" class="rowsel" /></td>
+            <td class="cover-col"><div class="cover-wrap"><img class="cover-thumb" src="/api/cover?path={{ f.q }}&amp;thumb=1" alt="" loading="lazy" onerror="this.style.display='none';" onload="this.style.display='';this.style.opacity='1';" /><div class="cover-placeholder">&#127925;</div></div></td>
+            <td><div class="fname">{{ f.name }}</div><div class="tagsub">{{ f.sub }}</div></td>
+            <td class="st">{{ badges[f.flags] }}</td>
+            <td><div class="actions"><button class="btn small" onclick="tagFile(this)">Run Tagger</button><a href="/edit?path={{ f.q }}" class="btn ghost small">Edit</a><button class="btn danger small" onclick="deleteFile(this)">Delete</button></div></td>
         </tr>
         {% endfor %}
+        </tbody>
     </table>
 
     {% if total_pages > 1 %}
     <div class="pager">
-        {% if page > 1 %}
-        <a href="/?page={{ page - 1 }}{% set filter_params = ("&amp;q=" ~ q|urlencode if q else "") ~ ("&amp;art=" ~ art_filter if art_filter else "") ~ ("&amp;synced=" ~ synced_filter if synced_filter else "") ~ ("&amp;plain=" ~ plain_filter if plain_filter else "") %}{{ filter_params }}">← Prev</a>
-        {% endif %}
+        {% if page > 1 %}<a href="{{ link(page=page - 1) }}">← Prev</a>{% endif %}
         {% for p in range(1, total_pages + 1) %}
             {% if p == 1 or p == total_pages or (p >= page - 2 and p <= page + 2) %}
-                {% if p == page %}
-                <span class="cur">{{ p }}</span>
-                {% else %}
-                <a href="/?page={{ p }}{% set filter_params = ("&amp;q=" ~ q|urlencode if q else "") ~ ("&amp;art=" ~ art_filter if art_filter else "") ~ ("&amp;synced=" ~ synced_filter if synced_filter else "") ~ ("&amp;plain=" ~ plain_filter if plain_filter else "") %}{{ filter_params }}">{{ p }}</a>
-                {% endif %}
+                {% if p == page %}<span class="cur">{{ p }}</span>{% else %}<a href="{{ link(page=p) }}">{{ p }}</a>{% endif %}
             {% elif p == 2 or p == total_pages - 1 %}
                 <span>…</span>
             {% endif %}
         {% endfor %}
-        {% if page < total_pages %}
-        <a href="/?page={{ page + 1 }}{% set filter_params = ("&amp;q=" ~ q|urlencode if q else "") ~ ("&amp;art=" ~ art_filter if art_filter else "") ~ ("&amp;synced=" ~ synced_filter if synced_filter else "") ~ ("&amp;plain=" ~ plain_filter if plain_filter else "") %}{{ filter_params }}">Next →</a>
-        {% endif %}
+        {% if page < total_pages %}<a href="{{ link(page=page + 1) }}">Next →</a>{% endif %}
     </div>
     {% endif %}
 
@@ -186,6 +170,7 @@
             <strong>Tagger queue</strong>
             <span><span id="queueSummary" class="tagsub"></span> <span id="queueChevron">▲</span></span>
         </div>
+        <div class="queuetools"><button class="qbtn" id="clearDoneBtn" onclick="clearFinished()">Clear finished</button></div>
         <div class="queuebody" id="queueBody"></div>
     </div>
 
@@ -193,202 +178,265 @@
         <div class="tagdialog">
             <div class="taghead">
                 <strong>Run Tagger</strong>
-                <span id="tagState" class="tag-status">Starting...</span>
+                <span id="tagState" class="pill run">Starting...</span>
             </div>
             <div id="tagFile" class="tagsub" style="margin-bottom:8px;"></div>
-            <pre id="tagLog" class="taglog">Waiting for tagger...</pre>
+            <pre id="tagLog" class="log">Waiting for tagger...</pre>
             <div class="tagfoot">
                 <button id="tagReload" class="btn" style="display:none;" onclick="window.location.reload()">Reload library</button>
-                <button class="btn" style="background:#2a2a2a; color:#fff; border:1px solid #444;" onclick="closeTagModal()">Close</button>
+                <button class="btn ghost" onclick="closeTagModal()">Close</button>
             </div>
             <div class="tagsub">Closing keeps the job running on the Pi — track it in the Tagger queue panel (bottom-right).</div>
         </div>
     </div>
+    <div class="toasts" id="toasts"></div>
 
     <script>
-        let tagTimer = null;
-        let tagJobId = null;
+        const $ = (sel, root = document) => root.querySelector(sel);
+        const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+        const STATE_LABELS = { queued: '… Queued', running: '● Running', done: '✔ Done', error: '✖ Error', cancelled: '✖ Cancelled' };
+        const STATE_PILLS = { done: 'yes', error: 'no', cancelled: 'cancel', queued: 'queue' };
+
+        function toast(msg, isError) {
+            const el = document.createElement('div');
+            el.className = 'toast' + (isError ? ' error' : '');
+            el.textContent = msg;
+            $('#toasts').appendChild(el);
+            setTimeout(() => el.remove(), isError ? 6000 : 3000);
+        }
+
+        async function api(url, body) {
+            const opts = body === undefined ? {} : {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+            };
+            const res = await fetch(url, opts);
+            let data = {};
+            try { data = await res.json(); } catch (e) { /* non-JSON error page */ }
+            return { ok: res.ok, status: res.status, data };
+        }
+
+        function pill(el, state) {
+            el.textContent = STATE_LABELS[state] || state;
+            el.className = 'pill ' + (STATE_PILLS[state] || 'run');
+        }
+
+        function nearBottom(el) { return el.scrollHeight - el.scrollTop - el.clientHeight < 40; }
+
+        function rowFor(path) { return $$('tr.track').find(r => r.dataset.path === path); }
+        function pathOf(el) { return el.closest('tr.track').dataset.path; }
+        const BADGE_LABELS = ['Art', 'Synced', 'Plain'];
+        function badgesHtml(flags) {
+            return BADGE_LABELS.map((label, i) => flags[i] === '1'
+                ? '<span class="pill yes" title="Has ' + label + '">✓ ' + label + '</span>'
+                : '<span class="pill no" title="Missing ' + label + '">✗ ' + label + '</span>').join('');
+        }
+        function flagOf(row, i) { return (row.dataset.s || '000')[i] === '1'; }
+
+        /* ---- Refresh one row in place after its tag job finishes ---- */
+        async function refreshRow(path) {
+            const row = rowFor(path);
+            if (!row) return;
+            row.classList.remove('busy');
+            const { ok, data } = await api('/api/track?path=' + encodeURIComponent(path));
+            if (!ok) return;
+            const st = data.status;
+            row.dataset.s = [st.has_art, st.has_synced_lyrics, st.has_unsynced_lyrics].map(x => x ? '1' : '0').join('');
+            $('td.st', row).innerHTML = badgesHtml(row.dataset.s);
+            const sub = [data.artist, data.title].filter(Boolean).join(' — ');
+            $('.tagsub', row).textContent = sub + (data.album ? (sub ? ' [' + data.album + ']' : data.album) : '');
+            const img = $('.cover-thumb', row);
+            img.style.opacity = '0';
+            img.src = '/api/cover?path=' + encodeURIComponent(path) + '&thumb=1&t=' + Date.now();
+        }
+
+        /* ---- Run Tagger modal (incremental log polling) ---- */
+        const modal = { jobId: null, timer: null, next: 0, text: '' };
 
         function openTagModal(file) {
-            document.getElementById('tagFile').textContent = file;
-            document.getElementById('tagLog').textContent = 'Starting tagger...\n';
-            document.getElementById('tagReload').style.display = 'none';
-            setTagState('running');
-            document.getElementById('tagModal').classList.add('open');
-        }
-
-        function setTagState(state) {
-            const el = document.getElementById('tagState');
-            const labels = { running: '● Running', queued: '… Queued', done: '✔ Done', error: '✖ Error', cancelled: '✖ Cancelled' };
-            const classes = { done: 'status-yes', error: 'status-no', cancelled: 'status-cancel', queued: 'status-queue' };
-            el.textContent = labels[state] || state;
-            el.className = 'tag-status ' + (classes[state] || 'status-run');
-        }
-
-        function pillClass(state) {
-            return state === 'done' ? 'status-yes' : state === 'error' ? 'status-no'
-                : state === 'cancelled' ? 'status-cancel' : state === 'queued' ? 'status-queue' : 'status-run';
+            $('#tagFile').textContent = file;
+            $('#tagLog').textContent = 'Starting tagger...\n';
+            $('#tagReload').style.display = 'none';
+            pill($('#tagState'), 'running');
+            $('#tagModal').classList.add('open');
         }
 
         function closeTagModal() {
-            if (tagTimer) { clearInterval(tagTimer); tagTimer = null; }
-            document.getElementById('tagModal').classList.remove('open');
+            clearTimeout(modal.timer); modal.timer = null; modal.jobId = null;
+            $('#tagModal').classList.remove('open');
         }
 
-        function pollTagStatus() {
-            fetch('/api/tag/status?job_id=' + encodeURIComponent(tagJobId))
-                .then(res => res.json().then(d => ({ status: res.status, body: d })))
-                .then(({ status, body }) => {
-                    if (status !== 200) {
-                        throw new Error(body.error || ('HTTP ' + status));
-                    }
-                    const logEl = document.getElementById('tagLog');
-                    const stuck = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 40;
-                    logEl.textContent = body.log || '(no output yet)';
-                    logEl.scrollTop = stuck ? logEl.scrollHeight : logEl.scrollTop;
-                    setTagState(body.state);
-                    if (body.done) {
-                        clearInterval(tagTimer); tagTimer = null;
-                        document.getElementById('tagReload').style.display = '';
-                    }
-                })
-                .catch(err => {
-                    clearInterval(tagTimer); tagTimer = null;
-                    const logEl = document.getElementById('tagLog');
-                    logEl.textContent += '\n[status check failed: ' + err.message + ']';
-                    setTagState('error');
-                });
+        async function pollModal() {
+            const jobId = modal.jobId;
+            if (!jobId) return;
+            let r;
+            try { r = await api('/api/tag/status?job_id=' + encodeURIComponent(jobId) + '&since=' + modal.next); }
+            catch (e) { r = { ok: false, data: { error: e.message } }; }
+            if (jobId !== modal.jobId) return;
+            const logEl = $('#tagLog');
+            if (!r.ok) {
+                logEl.textContent += '\n[status check failed: ' + (r.data.error || ('HTTP ' + r.status)) + ']';
+                pill($('#tagState'), 'error');
+                return;
+            }
+            const d = r.data;
+            const stuck = nearBottom(logEl);
+            if (d.reset) modal.text = d.log;
+            else if (d.log) modal.text = modal.text ? modal.text + '\n' + d.log : d.log;
+            modal.next = d.next;
+            logEl.textContent = modal.text || '(no output yet)';
+            if (stuck) logEl.scrollTop = logEl.scrollHeight;
+            pill($('#tagState'), d.state);
+            if (d.done) {
+                $('#tagReload').style.display = '';
+                if (d.state === 'done') refreshRow(d.rel_path);
+            } else {
+                modal.timer = setTimeout(pollModal, 1000);
+            }
         }
 
         function followTagJob(jobId) {
-            tagJobId = jobId;
-            if (tagTimer) { clearInterval(tagTimer); }
-            pollTagStatus();
-            tagTimer = setInterval(pollTagStatus, 1000);
+            clearTimeout(modal.timer);
+            Object.assign(modal, { jobId, next: 0, text: '' });
+            pollModal();
         }
 
-        function tagFile(btn) {
-            const path = btn.getAttribute('data-path');
+        async function queueTag(path) {
+            const r = await api('/api/tag', { path });
+            if (!r.ok || !r.data.job_id) throw new Error(r.data.error || ('HTTP ' + r.status));
+            const row = rowFor(path);
+            if (row) row.classList.add('busy');
+            return r.data;
+        }
+
+        async function tagFile(btn) {
+            const path = pathOf(btn);
             openTagModal(path);
             btn.disabled = true;
-            fetch('/api/tag', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ path: path })
-            }).then(res => res.json().then(d => ({ status: res.status, body: d })))
-            .then(({ status, body }) => {
+            try {
+                const job = await queueTag(path);
+                refreshQueue(true);
+                followTagJob(job.job_id);
+            } catch (err) {
+                $('#tagLog').textContent = 'Could not start tagger: ' + err.message;
+                pill($('#tagState'), 'error');
+            } finally {
                 btn.disabled = false;
-                if (status === 409 && body.job_id) {
-                    // One job at a time on the Pi — follow the running one.
-                    document.getElementById('tagLog').textContent =
-                        'Another tagging job is already running. Following its output...\n';
-                    followTagJob(body.job_id);
-                    return;
-                }
-                if (status !== 200 || !body.job_id) {
-                    throw new Error(body.error || ('HTTP ' + status));
-                }
-                refreshQueue();
-                followTagJob(body.job_id);
-            }).catch(err => {
-                btn.disabled = false;
-                document.getElementById('tagLog').textContent = 'Could not start tagger: ' + err.message;
-                setTagState('error');
-            });
+            }
         }
 
         /* ---- Batch selection (persisted across pages in this tab) ---- */
         const selKey = 'taggerSelected';
         let selected = new Set();
-        try { selected = new Set(JSON.parse(sessionStorage.getItem(selKey) || '[]')); }
-        catch (e) { selected = new Set(); }
+        try { selected = new Set(JSON.parse(sessionStorage.getItem(selKey) || '[]')); } catch (e) { selected = new Set(); }
 
-        function saveSel() {
-            try { sessionStorage.setItem(selKey, JSON.stringify([...selected])); } catch (e) {}
-        }
+        function saveSel() { try { sessionStorage.setItem(selKey, JSON.stringify([...selected])); } catch (e) {} }
 
         function refreshSelUI() {
-            const boxes = [...document.querySelectorAll('.rowsel')];
-            boxes.forEach(b => { b.checked = selected.has(b.getAttribute('data-path')); });
-            const all = document.getElementById('selAll');
-            if (all) { all.checked = boxes.length > 0 && boxes.every(b => b.checked); }
-            document.getElementById('selCount').textContent = selected.size + ' selected';
-            document.getElementById('runSelBtn').disabled = selected.size === 0;
+            const boxes = $$('.rowsel');
+            boxes.forEach(b => { b.checked = selected.has(pathOf(b)); });
+            $('#selAll').checked = boxes.length > 0 && boxes.every(b => b.checked);
+            $('#selCount').textContent = selected.size + ' selected';
+            $('#runSelBtn').disabled = selected.size === 0;
+            $('#delSelBtn').disabled = selected.size === 0;
         }
 
-        function clearSelection() {
-            selected.clear(); saveSel(); refreshSelUI();
+        function clearSelection() { selected.clear(); saveSel(); refreshSelUI(); }
+
+        function selectWhere(test) {
+            const rows = $$('tr.track').filter(test);
+            rows.forEach(r => selected.add(r.dataset.path));
+            saveSel(); refreshSelUI();
+            toast(rows.length ? 'Selected ' + rows.length + ' track(s) on this page.' : 'No matching tracks on this page.');
         }
 
         async function runSelected() {
             if (selected.size === 0) return;
-            const btn = document.getElementById('runSelBtn');
+            const btn = $('#runSelBtn');
             btn.disabled = true;
-            const paths = [...selected];
             let started = 0, failed = 0;
-            for (const p of paths) {
-                try {
-                    const res = await fetch('/api/tag', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ path: p })
-                    });
-                    const body = await res.json();
-                    if (res.status === 200 && body.job_id) { started++; }
-                    else { failed++; }
-                } catch (e) { failed++; }
+            for (const p of [...selected]) {
+                try { await queueTag(p); started++; } catch (e) { failed++; }
             }
             btn.disabled = false;
-            if (failed > 0) { alert('Could not queue ' + failed + ' file(s).'); }
+            toast('Queued ' + started + ' file(s)' + (failed ? ', ' + failed + ' failed.' : '.'), failed > 0);
             openQueue();
-            refreshQueue();
+            refreshQueue(true);
         }
 
-        /* ---- Floating collapsible queue panel ---- */
-        let expandedJob = null;
+        /* ---- Floating queue panel: fast polling only while jobs are active ---- */
+        const queue = { version: null, lastFull: 0, states: {}, expanded: null, logs: {}, timer: null, data: null, active: false };
 
         function toggleQueue() {
-            const p = document.getElementById('queuePanel');
+            const p = $('#queuePanel');
             p.classList.toggle('collapsed');
-            document.getElementById('queueChevron').textContent =
-                p.classList.contains('collapsed') ? '▲' : '▼';
+            $('#queueChevron').textContent = p.classList.contains('collapsed') ? '▲' : '▼';
         }
 
         function openQueue() {
-            const p = document.getElementById('queuePanel');
+            const p = $('#queuePanel');
             p.style.display = '';
             p.classList.remove('collapsed');
-            document.getElementById('queueChevron').textContent = '▼';
-        }
-
-        function queuePill(state) {
-            const labels = { queued: '… Queued', running: '● Running', done: '✔ Done', error: '✖ Error', cancelled: '✖ Cancelled' };
-            return { text: labels[state] || state, cls: pillClass(state) };
+            $('#queueChevron').textContent = '▼';
         }
 
         async function cancelJob(jobId) {
-            await fetch('/api/tag/cancel', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ job_id: jobId })
-            });
-            refreshQueue();
+            await api('/api/tag/cancel', { job_id: jobId });
+            refreshQueue(true);
+        }
+
+        async function retryJob(path) {
+            try { await queueTag(path); refreshQueue(true); }
+            catch (e) { toast('Could not queue: ' + e.message, true); }
+        }
+
+        async function clearFinished() {
+            const r = await api('/api/tag/clear', {});
+            if (r.ok) toast('Cleared ' + r.data.cleared + ' finished job(s).');
+            refreshQueue(true);
         }
 
         function toggleJobLog(jobId) {
-            expandedJob = (expandedJob === jobId) ? null : jobId;
-            refreshQueue();
+            queue.expanded = (queue.expanded === jobId) ? null : jobId;
+            if (queue.data) renderQueue(queue.data);
         }
 
-        async function refreshQueue() {
-            let data;
+        async function fetchExpandedLog() {
+            const id = queue.expanded;
+            const cache = queue.logs[id] || (queue.logs[id] = { next: 0, text: '' });
             try {
-                const res = await fetch('/api/tag/jobs');
-                data = await res.json();
-            } catch (e) { return; }
-            const panel = document.getElementById('queuePanel');
-            if (!data || data.total === 0) {
-                if (!expandedJob) { panel.style.display = 'none'; }
+                const r = await api('/api/tag/status?job_id=' + encodeURIComponent(id) + '&since=' + cache.next);
+                if (!r.ok) { queue.expanded = null; return null; }
+                if (r.data.reset) cache.text = r.data.log;
+                else if (r.data.log) cache.text = cache.text ? cache.text + '\n' + r.data.log : r.data.log;
+                cache.next = r.data.next;
+            } catch (e) { /* keep previous text */ }
+            return cache.text;
+        }
+
+        function jobButton(label, onclick, danger) {
+            const b = document.createElement('button');
+            b.className = 'qbtn' + (danger ? ' danger' : '');
+            b.textContent = label;
+            b.onclick = onclick;
+            return b;
+        }
+
+        async function renderQueue(data) {
+            queue.data = data;
+            queue.active = data.running + data.queued > 0;
+            for (const j of data.jobs) {
+                const prev = queue.states[j.job_id];
+                const row = rowFor(j.rel_path);
+                if (!j.done && row) row.classList.add('busy');
+                if (prev && prev !== j.state && j.done) {
+                    if (j.state === 'done') refreshRow(j.rel_path);
+                    else if (row) row.classList.remove('busy');
+                }
+                queue.states[j.job_id] = j.state;
+            }
+            const panel = $('#queuePanel');
+            if (data.total === 0) {
+                if (!queue.expanded) panel.style.display = 'none';
                 return;
             }
             panel.style.display = '';
@@ -396,29 +444,15 @@
             if (data.running) parts.push('● ' + data.running + ' running');
             if (data.queued) parts.push('… ' + data.queued + ' queued');
             if (data.finished) parts.push('✔ ' + data.finished + ' done');
-            document.getElementById('queueSummary').textContent = parts.join(' · ') || (data.total + ' jobs');
+            $('#queueSummary').textContent = parts.join(' · ') || (data.total + ' jobs');
+            $('#clearDoneBtn').style.display = data.finished ? '' : 'none';
 
-            // Full log for the expanded job (one extra light request).
-            let fullLog = null, fullState = null;
-            if (expandedJob) {
-                try {
-                    const r = await fetch('/api/tag/status?job_id=' + encodeURIComponent(expandedJob));
-                    const s = await r.json();
-                    if (r.status === 200) { fullLog = s.log; fullState = s.state; }
-                    else { expandedJob = null; }
-                } catch (e) { /* keep previous render */ }
-            }
-
-            const body = document.getElementById('queueBody');
-            // If the expanded job's log hasn't changed and job list length is same, don't recreate DOM
-            const curPre = body.querySelector('pre.qlog');
-            if (curPre && fullLog !== null && curPre.getAttribute('data-job') === expandedJob && curPre.textContent === fullLog) {
-                return;
-            }
+            const fullLog = queue.expanded ? await fetchExpandedLog() : null;
+            const body = $('#queueBody');
             // Preserve the expanded log's scroll: stick to bottom only if the
             // user was already there, otherwise restore their position.
-            const oldPre = body.querySelector('pre.qlog');
-            const stuck = !oldPre || (oldPre.scrollHeight - oldPre.scrollTop - oldPre.clientHeight < 40);
+            const oldPre = $('pre.qlog', body);
+            const stuck = !oldPre || nearBottom(oldPre);
             const oldTop = oldPre ? oldPre.scrollTop : 0;
             body.innerHTML = '';
             [...data.jobs].reverse().forEach(j => {
@@ -428,44 +462,19 @@
                 top.className = 'qtop';
                 const name = document.createElement('span');
                 name.className = 'qname';
-                name.textContent = j.rel_path;
-                name.title = j.rel_path;
-                const pill = document.createElement('span');
-                const p = queuePill(j.state);
-                pill.className = 'tag-status ' + p.cls;
-                pill.textContent = p.text;
-                top.appendChild(name);
-                top.appendChild(pill);
-                wrap.appendChild(top);
-                if (j.state === 'queued' || j.state === 'running') {
-                    const row = document.createElement('div');
-                    row.style.marginTop = '4px';
-                    const c = document.createElement('button');
-                    c.className = 'qbtn danger';
-                    c.textContent = 'Cancel';
-                    c.onclick = () => cancelJob(j.job_id);
-                    row.appendChild(c);
-                    const t = document.createElement('button');
-                    t.className = 'qbtn';
-                    t.style.marginLeft = '10px';
-                    t.textContent = expandedJob === j.job_id ? 'Collapse log ▲' : 'Expand log ▼';
-                    t.onclick = () => toggleJobLog(j.job_id);
-                    row.appendChild(t);
-                    wrap.appendChild(row);
-                } else {
-                    const row = document.createElement('div');
-                    row.style.marginTop = '4px';
-                    const t = document.createElement('button');
-                    t.className = 'qbtn';
-                    t.textContent = expandedJob === j.job_id ? 'Collapse log ▲' : 'Expand log ▼';
-                    t.onclick = () => toggleJobLog(j.job_id);
-                    row.appendChild(t);
-                    wrap.appendChild(row);
-                }
-                if (expandedJob === j.job_id) {
+                name.textContent = name.title = j.rel_path;
+                const p = document.createElement('span');
+                pill(p, j.state);
+                top.append(name, p);
+                const row = document.createElement('div');
+                row.className = 'qrow';
+                if (!j.done) row.appendChild(jobButton('Cancel', () => cancelJob(j.job_id), true));
+                if (j.state === 'error' || j.state === 'cancelled') row.appendChild(jobButton('Retry', () => retryJob(j.rel_path)));
+                row.appendChild(jobButton(queue.expanded === j.job_id ? 'Collapse log ▲' : 'Expand log ▼', () => toggleJobLog(j.job_id)));
+                wrap.append(top, row);
+                if (queue.expanded === j.job_id) {
                     const pre = document.createElement('pre');
-                    pre.className = 'qlog';
-                    pre.setAttribute('data-job', j.job_id);
+                    pre.className = 'log qlog';
                     pre.textContent = fullLog !== null ? (fullLog || '(no output yet)') : (j.tail || '(no output yet)');
                     wrap.appendChild(pre);
                     pre.scrollTop = stuck ? pre.scrollHeight : Math.min(oldTop, pre.scrollHeight);
@@ -487,82 +496,79 @@
             });
         }
 
-        document.addEventListener('DOMContentLoaded', () => {
-            refreshSelUI();
-            document.querySelectorAll('.rowsel').forEach(b => {
-                b.addEventListener('change', () => {
-                    const p = b.getAttribute('data-path');
-                    if (b.checked) { selected.add(p); } else { selected.delete(p); }
-                    saveSel(); refreshSelUI();
-                });
-            });
-            const all = document.getElementById('selAll');
-            if (all) {
-                all.addEventListener('change', () => {
-                    document.querySelectorAll('.rowsel').forEach(b => {
-                        const p = b.getAttribute('data-path');
-                        if (all.checked) { selected.add(p); } else { selected.delete(p); }
-                    });
-                    saveSel(); refreshSelUI();
-                });
-            }
-            refreshQueue();
-            setInterval(() => { if (!document.hidden) { refreshQueue(); } }, 2500);
-        });
-    
+        async function refreshQueue(force) {
+            if (queue.inflight) { queue.again = true; return; }
+            clearTimeout(queue.timer);
+            if (document.hidden) return;
+            queue.inflight = true;
+            // Between full refreshes, ?v= makes an idle poll a ~40 byte answer.
+            const useVersion = !force && queue.version !== null && Date.now() - queue.lastFull < 60000;
+            try {
+                const r = await api('/api/tag/jobs' + (useVersion ? '?v=' + queue.version : ''));
+                if (r.ok && !r.data.unchanged) {
+                    queue.version = r.data.version;
+                    queue.lastFull = Date.now();
+                    await renderQueue(r.data);
+                }
+            } catch (e) { /* Pi busy or restarting: try again later */ }
+            queue.inflight = false;
+            if (queue.again) { queue.again = false; return refreshQueue(true); }
+            queue.timer = setTimeout(refreshQueue, queue.active || queue.expanded ? 2500 : 15000);
+        }
+
         async function deleteFile(btn) {
-            const path = btn.getAttribute('data-path');
-            if (!confirm('Are you sure you want to permanently delete:\n' + path + '?')) {
-                return;
-            }
+            const path = pathOf(btn);
+            if (!confirm('Are you sure you want to permanently delete:\n' + path + '?')) return;
             btn.disabled = true;
             try {
-                const res = await fetch('/api/delete', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ path: path })
-                });
-                const data = await res.json();
-                if (data.success) {
+                const r = await api('/api/delete', { path });
+                if (r.data.success) {
                     const row = btn.closest('tr');
                     row.style.transition = 'opacity 0.3s';
                     row.style.opacity = '0';
                     setTimeout(() => row.remove(), 300);
+                    selected.delete(path); saveSel(); refreshSelUI();
                 } else {
-                    alert('Delete failed: ' + (data.error || 'Unknown error'));
+                    toast('Delete failed: ' + (r.data.error || 'Unknown error'), true);
                     btn.disabled = false;
                 }
             } catch (e) {
-                alert('Network error: ' + e.message);
+                toast('Network error: ' + e.message, true);
                 btn.disabled = false;
             }
         }
 
         async function deleteSelected() {
             if (selected.size === 0) return;
-            if (!confirm('Are you sure you want to permanently delete all ' + selected.size + ' selected file(s)?')) {
-                return;
-            }
-            const btn = document.getElementById('delSelBtn');
-            btn.disabled = true;
-            const paths = [...selected];
-            let deleted = 0;
-            for (const p of paths) {
-                try {
-                    const res = await fetch('/api/delete', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ path: p })
-                    });
-                    const data = await res.json();
-                    if (data.success) deleted++;
-                } catch (e) {}
+            if (!confirm('Are you sure you want to permanently delete all ' + selected.size + ' selected file(s)?')) return;
+            $('#delSelBtn').disabled = true;
+            for (const p of [...selected]) {
+                try { await api('/api/delete', { path: p }); } catch (e) {}
             }
             selected.clear();
             saveSel();
             window.location.reload();
         }
 
+        document.addEventListener('DOMContentLoaded', () => {
+            refreshSelUI();
+            $$('.rowsel').forEach(b => b.addEventListener('change', () => {
+                if (b.checked) selected.add(pathOf(b)); else selected.delete(pathOf(b));
+                saveSel(); refreshSelUI();
+            }));
+            $('#selAll').addEventListener('change', e => {
+                $$('.rowsel').forEach(b => { if (e.target.checked) selected.add(pathOf(b)); else selected.delete(pathOf(b)); });
+                saveSel(); refreshSelUI();
+            });
+            document.addEventListener('keydown', e => {
+                if (e.key === '/' && !/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName)) {
+                    e.preventDefault(); $('#q').focus();
+                }
+                if (e.key === 'Escape' && $('#tagModal').classList.contains('open')) closeTagModal();
+            });
+            document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshQueue(true); });
+            refreshQueue(true);
+        });
     </script>
 </body>
 </html>

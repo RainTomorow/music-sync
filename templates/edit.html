@@ -1,93 +1,451 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Edit Tags</title>
     <style>
-        body { font-family: sans-serif; background: #121212; color: #fff; padding: 20px; max-width: 800px; margin: 0 auto; }
-        .form-group { margin-bottom: 15px; }
-        label { display: block; margin-bottom: 5px; font-weight: bold; }
-        input[type="text"], textarea { width: 100%; padding: 10px; background: #2a2a2a; border: 1px solid #444; color: #fff; border-radius: 4px; box-sizing: border-box; }
-        textarea { height: 300px; font-family: monospace; }
-        .btn { padding: 10px 20px; background: #1db954; color: black; border: none; cursor: pointer; border-radius: 3px; font-weight: bold; font-size: 16px; }
-        .btn:hover { background: #1ed760; }
-        .btn-secondary { background: #2a2a2a; color: white; border: 1px solid #444; margin-right: 10px; text-decoration: none;}
-        .btn-secondary:hover { background: #3a3a3a; }
-        .header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 20px; }
-        .cover-section { background: #1e1e1e; border: 1px solid #444; border-radius: 6px; padding: 15px; margin-bottom: 20px; display: flex; gap: 15px; align-items: flex-start; }
-        .cover-preview { width: 160px; height: 160px; object-fit: cover; border-radius: 4px; background: #2a2a2a; flex-shrink: 0; }
-        .cover-placeholder { width: 160px; height: 160px; border-radius: 4px; background: #2a2a2a; display: flex; align-items: center; justify-content: center; font-size: 48px; color: #777; flex-shrink: 0; }
-        .cover-controls { flex: 1; font-size: 0.9em; color: #ccc; }
-        .cover-hint { color: #888; font-size: 0.85em; margin: 8px 0; line-height: 1.5; }
+        {% include "_theme.css" %}
+        body { max-width: 1100px; margin: 0 auto; }
+        .header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 6px; flex-wrap: wrap; }
+        .path { color: var(--muted); margin: 0 0 16px; font-size: 0.95em; word-break: break-all; }
+        .grid { display: grid; grid-template-columns: 300px 1fr; gap: 16px; align-items: start; }
+        @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+        .card { background: var(--panel); border: 1px solid var(--line2); border-radius: 8px; padding: 14px; margin-bottom: 16px; }
+        .card h2 { font-size: 1em; margin: 0 0 10px; display: flex; align-items: center; gap: 8px; }
+        .fields { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px 12px; }
+        .fields .wide { grid-column: span 2; }
+        @media (max-width: 600px) { .fields { grid-template-columns: 1fr 1fr; } }
+        label { display: block; margin-bottom: 4px; font-weight: 600; font-size: 0.85em; color: #ccc; }
+        .fields input { width: 100%; }
+        .cover-preview, .cover-placeholder { width: 100%; aspect-ratio: 1; border-radius: 6px; background: var(--field); }
+        .cover-preview { object-fit: cover; display: block; }
+        .cover-placeholder { display: flex; align-items: center; justify-content: center; font-size: 64px; color: var(--dim); }
+        .hint { color: #888; font-size: 0.82em; margin: 8px 0; line-height: 1.5; }
         .cover-status { margin-top: 8px; font-size: 0.9em; min-height: 1.2em; }
-        .cover-status.error { color: #ff6b6b; }
-        .cover-status.ok { color: #1db954; }
-        input[type="file"] { color: #ccc; }
+        .cover-status.error { color: var(--red-hi); }
+        .cover-status.ok { color: var(--green); }
+        input[type="file"] { color: #ccc; max-width: 100%; }
+        audio { width: 100%; margin-top: 4px; }
+        .toolbar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 8px; }
+        .toolbar .sep { flex: 1; }
+        #lyricsInfo { font-size: 0.85em; color: var(--muted); }
+        #lyricsInfo.warn { color: #f0b429; }
+        .lyrics-area { display: grid; grid-template-columns: 1fr; gap: 12px; }
+        .lyrics-area.preview { grid-template-columns: 1fr 1fr; }
+        @media (max-width: 860px) { .lyrics-area.preview { grid-template-columns: 1fr; } }
+        textarea { width: 100%; height: 420px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.9em; line-height: 1.45; resize: vertical; }
+        .syncpane { position: relative; height: 420px; overflow-y: auto; background: var(--panel2); border: 1px solid var(--line); border-radius: 4px; padding: 10px 6px; display: none; }
+        .preview .syncpane { display: block; }
+        .syncline { padding: 4px 8px; border-radius: 4px; cursor: pointer; color: #8a8a8a; display: flex; gap: 10px; }
+        .syncline:hover { background: #222; }
+        .syncline .t { color: #555; font-family: ui-monospace, monospace; font-size: 0.8em; min-width: 54px; padding-top: 2px; }
+        .syncline.past { color: #bbb; }
+        .syncline.now { color: #fff; background: #183018; font-weight: 600; }
+        .finder { margin-top: 12px; display: none; }
+        .finder.open { display: block; }
+        .finder-form { display: grid; grid-template-columns: 1fr 1fr 1fr auto; gap: 8px; align-items: end; margin-bottom: 10px; }
+        @media (max-width: 700px) { .finder-form { grid-template-columns: 1fr; } }
+        .finder-form input { width: 100%; }
+        .cand { background: #141414; border: 1px solid var(--line); border-radius: 6px; padding: 10px; margin-bottom: 8px; }
+        .cand-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+        .cand-title { font-weight: 600; }
+        .cand-meta { color: #888; font-size: 0.82em; }
+        .cand pre { max-height: 7.5em; overflow: hidden; margin: 8px 0; white-space: pre-wrap; font-size: 0.82em; color: #ccc; }
+        .cand pre.full { max-height: 40vh; overflow-y: auto; }
+        .cand-actions { display: flex; gap: 6px; }
+        .rejected { font-size: 0.85em; color: #999; }
+        .rejected li { margin: 3px 0; }
+        .src { text-transform: uppercase; letter-spacing: 0.03em; }
+        .savebar { position: fixed; left: 0; right: 0; bottom: 0; background: #1a1a1a; border-top: 1px solid var(--line2); padding: 10px 20px; display: flex; gap: 12px; align-items: center; justify-content: flex-end; z-index: 30; transform: translateY(100%); transition: transform .15s; }
+        .savebar.show { transform: none; }
     </style>
 </head>
 <body>
     <div class="header">
         <h1>Edit Tags</h1>
-        <a href="/" class="btn btn-secondary">Back to Library</a>
+        <a href="/" id="backLink" class="btn ghost">← Back to Library</a>
     </div>
-    
-    <h3 style="color:#aaa;">{{ path }}</h3>
+    <p class="path">{{ path }}</p>
 
     <div id="loading">Loading...</div>
 
-    <div id="coverSection" class="cover-section" style="display:none;">
-        <div>
-            <img id="currentCover" class="cover-preview" style="display:none;" alt="album cover" />
-            <div id="noCover" class="cover-placeholder">&#127925;</div>
+    <div id="editor" style="display:none;">
+        <div class="grid">
+            <div>
+                <div class="card">
+                    <h2>Album Cover</h2>
+                    <img id="currentCover" class="cover-preview" style="display:none;" alt="album cover" />
+                    <div id="noCover" class="cover-placeholder">&#127925;</div>
+                    <div class="hint">
+                        JPEG, PNG or WebP &bull; max 5MB &bull; 300&times;300px min &bull; 3000&times;3000px max.
+                        Non-square images are center-cropped, larger ones resized to max 1000px (JPEG q85).
+                    </div>
+                    <input type="file" id="coverFile" accept="image/jpeg,image/png,image/webp" />
+                    <div id="coverInfo" class="hint"></div>
+                    <button type="button" id="uploadCoverBtn" class="btn" disabled>Upload Cover</button>
+                    <div id="coverStatus" class="cover-status"></div>
+                </div>
+                <div class="card">
+                    <h2>Listen <span id="durationInfo" class="muted" style="font-size:0.85em;"></span></h2>
+                    <audio id="player" controls preload="metadata"></audio>
+                    <div class="hint">Streams the file from the Pi as-is (no transcoding). Use it to check synced lyrics.</div>
+                </div>
+            </div>
+            <div>
+                <form id="editForm" class="card" onsubmit="saveTags(event)">
+                    <h2>Tags</h2>
+                    <div class="fields">
+                        <div class="wide"><label for="title">Title</label><input type="text" id="title" name="title"></div>
+                        <div class="wide"><label for="artist">Artist</label><input type="text" id="artist" name="artist"></div>
+                        <div class="wide"><label for="album">Album</label><input type="text" id="album" name="album"></div>
+                        <div class="wide"><label for="albumartist">Album artist</label><input type="text" id="albumartist" name="albumartist"></div>
+                        <div><label for="date">Year / date</label><input type="text" id="date" name="date" placeholder="2001"></div>
+                        <div><label for="tracknumber">Track</label><input type="text" id="tracknumber" name="tracknumber" placeholder="3 or 3/12"></div>
+                        <div><label for="discnumber">Disc</label><input type="text" id="discnumber" name="discnumber" placeholder="1 or 1/2"></div>
+                        <div><label for="genre">Genre</label><input type="text" id="genre" name="genre"></div>
+                    </div>
+                    <div style="margin-top:12px;"><button type="submit" class="btn">Save Tags</button> <span class="muted" style="font-size:0.82em;"><kbd>Ctrl</kbd>+<kbd>S</kbd></span></div>
+                </form>
+            </div>
         </div>
-        <div class="cover-controls">
-            <label>Album Cover</label>
-            <div class="cover-hint">
-                JPEG, PNG or WebP &bull; max 5MB &bull; 300&times;300px min &bull; 3000&times;3000px max.<br>
-                Square recommended &mdash; non-square images are center-cropped, larger ones resized to max 1000px (JPEG q85) for player compatibility.
+
+        <div class="card">
+            <h2>Lyrics</h2>
+            <div class="toolbar">
+                <span id="lyricsInfo"></span>
+                <span class="sep"></span>
+                <button type="button" class="btn small" onclick="toggleFinder()">🔎 Find lyrics online</button>
+                <button type="button" class="btn ghost small" id="previewBtn" onclick="togglePreview()">▶ Sync preview</button>
+                <button type="button" class="btn ghost small sync-only" onclick="shiftAll(-0.5)" title="Move every timestamp 0.5 s earlier">−0.5 s</button>
+                <button type="button" class="btn ghost small sync-only" onclick="shiftAll(0.5)" title="Move every timestamp 0.5 s later">+0.5 s</button>
+                <button type="button" class="btn ghost small" onclick="stampLine()" title="Set the cursor's line to the player's current time">⏱ Stamp line</button>
+                <button type="button" class="btn ghost small sync-only" onclick="stripTimestamps()">Strip timestamps</button>
             </div>
-            <input type="file" id="coverFile" accept="image/jpeg,image/png,image/webp" />
-            <div id="coverInfo" class="cover-hint"></div>
-            <div style="margin-top:10px;">
-                <button type="button" id="uploadCoverBtn" class="btn" disabled>Upload Cover</button>
+            <div class="finder" id="finder">
+                <div class="finder-form">
+                    <div><label for="fArtist">Artist</label><input type="text" id="fArtist"></div>
+                    <div><label for="fTitle">Title</label><input type="text" id="fTitle"></div>
+                    <div><label for="fAlbum">Album (optional)</label><input type="text" id="fAlbum"></div>
+                    <button type="button" class="btn" id="searchBtn" onclick="searchLyrics()">Search</button>
+                </div>
+                <div id="finderResults" class="hint">Searches LRCLIB, NetEase and Genius and checks every result against this file's title, artist and length.</div>
             </div>
-            <div id="coverStatus" class="cover-status"></div>
+            <div class="lyrics-area" id="lyricsArea">
+                <textarea id="lyrics" name="lyrics" spellcheck="false"></textarea>
+                <div class="syncpane" id="syncPane"></div>
+            </div>
         </div>
     </div>
 
-    <form id="editForm" style="display:none;" onsubmit="saveTags(event)">
-        <div class="form-group">
-            <label>Title</label>
-            <input type="text" id="title" name="title">
-        </div>
-        <div class="form-group">
-            <label>Artist</label>
-            <input type="text" id="artist" name="artist">
-        </div>
-        <div class="form-group">
-            <label>Album</label>
-            <input type="text" id="album" name="album">
-        </div>
-        <div class="form-group">
-            <label>Lyrics</label>
-            <textarea id="lyrics" name="lyrics"></textarea>
-        </div>
-        <button type="submit" class="btn">Save Tags</button>
-    </form>
+    <div class="savebar" id="saveBar">
+        <span class="muted">Unsaved changes</span>
+        <button class="btn ghost" onclick="loadTags()">Discard</button>
+        <button class="btn" onclick="saveTags()">Save</button>
+    </div>
+    <div class="toasts" id="toasts"></div>
 
     <script>
-        const path = "{{ path }}";
+        const path = {{ path|tojson }};
+        const FIELDS = {{ fields|list|tojson }};
         const MAX_BYTES = 5 * 1024 * 1024;
         const MIN_DIM = 300;
         const MAX_DIM = 3000;
         const ALLOWED = ["image/jpeg", "image/png", "image/webp"];
+        const $ = id => document.getElementById(id);
+        const enc = encodeURIComponent;
         let pendingCoverFile = null;
+        let dirty = false;
 
+        function toast(msg, isError) {
+            const el = document.createElement('div');
+            el.className = 'toast' + (isError ? ' error' : '');
+            el.textContent = msg;
+            $('toasts').appendChild(el);
+            setTimeout(() => el.remove(), isError ? 6000 : 3000);
+        }
+
+        function setDirty(value) {
+            dirty = value;
+            $('saveBar').classList.toggle('show', value);
+        }
+
+        try {
+            const ref = new URL(document.referrer);
+            if (ref.origin === location.origin && ref.pathname === '/') $('backLink').href = ref.pathname + ref.search;
+        } catch (e) { /* no referrer */ }
+
+        /* ---- Tags ---- */
+        async function loadTags() {
+            const res = await fetch('/api/tags?path=' + enc(path));
+            const data = await res.json().catch(() => ({ error: 'HTTP ' + res.status }));
+            $('loading').style.display = 'none';
+            if (data.error) { $('loading').style.display = ''; $('loading').textContent = 'Error loading tags: ' + data.error; return; }
+            $('editor').style.display = '';
+            FIELDS.forEach(f => { if ($(f)) $(f).value = data[f] || ''; });
+            $('fArtist').value = data.artist || '';
+            $('fTitle').value = data.title || '';
+            $('fAlbum').value = data.album || '';
+            setDirty(false);
+            lyricsChanged();
+        }
+
+        async function saveTags(e) {
+            if (e) e.preventDefault();
+            const body = { path };
+            FIELDS.forEach(f => { if ($(f)) body[f] = $(f).value; });
+            try {
+                const res = await fetch('/api/tags', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+                });
+                const data = await res.json().catch(() => ({ error: 'HTTP ' + res.status }));
+                if (data.success) { setDirty(false); toast('Tags saved.'); }
+                else toast('Error: ' + data.error, true);
+            } catch (err) { toast('Save failed: ' + err.message, true); }
+        }
+
+        document.addEventListener('input', e => { if (FIELDS.includes(e.target.id)) setDirty(true); });
+        document.addEventListener('keydown', e => {
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); saveTags(); }
+        });
+        window.addEventListener('beforeunload', e => { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
+
+        /* ---- Lyrics helpers ---- */
+        const LRC_DETECT = /\[\d{2}:\d{2}\.\d{2,3}\]/;
+        const TIMED_LINE = /^((?:\s*\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\])+)(.*)$/;
+        const STAMP = /\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g;
+        const player = $('player');
+
+        function fmtStamp(t) {
+            t = Math.max(0, t);
+            const m = Math.floor(t / 60), s = t - m * 60;
+            return '[' + String(m).padStart(2, '0') + ':' + s.toFixed(2).padStart(5, '0') + ']';
+        }
+        function fmtTime(t) { t = Math.round(t); return Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0'); }
+
+        function parseLrc(text) {
+            const out = [];
+            text.split('\n').forEach(line => {
+                const m = line.trim().match(TIMED_LINE);
+                if (!m) return;
+                for (const s of m[1].matchAll(STAMP)) {
+                    const frac = s[3] ? +s[3] / Math.pow(10, s[3].length) : 0;
+                    out.push({ t: +s[1] * 60 + +s[2] + frac, text: m[2].trim() });
+                }
+            });
+            return out.sort((a, b) => a.t - b.t);
+        }
+
+        function lyricsChanged() {
+            const text = $('lyrics').value;
+            const info = $('lyricsInfo');
+            const synced = LRC_DETECT.test(text);
+            document.querySelectorAll('.sync-only').forEach(b => { b.disabled = !synced; });
+            info.className = '';
+            if (!text.trim()) {
+                info.textContent = 'No lyrics';
+            } else if (synced) {
+                const lines = parseLrc(text);
+                const last = lines.length ? lines[lines.length - 1].t : 0;
+                const dur = player.duration;
+                let msg = 'Synced · ' + lines.length + ' timed lines · last at ' + fmtTime(last);
+                if (isFinite(dur) && dur > 0) {
+                    msg += ' of ' + fmtTime(dur);
+                    if (last > dur + 1.5) { msg += ' — ⚠ runs past the end of the track (wrong version?)'; info.className = 'warn'; }
+                }
+                info.textContent = msg;
+            } else {
+                info.textContent = 'Plain · ' + text.split('\n').filter(l => l.trim()).length + ' lines (not synced)';
+            }
+            if ($('lyricsArea').classList.contains('preview')) renderSyncPane();
+        }
+
+        let lyricsTimer = null;
+        $('lyrics').addEventListener('input', () => {
+            setDirty(true);
+            clearTimeout(lyricsTimer);
+            lyricsTimer = setTimeout(lyricsChanged, 250);
+        });
+
+        function setLyrics(text) {
+            $('lyrics').value = text;
+            setDirty(true);
+            lyricsChanged();
+        }
+
+        function stripTimestamps() {
+            const out = $('lyrics').value.split('\n')
+                .filter(l => !/^\s*\[[a-z]+:.*\]\s*$/i.test(l))
+                .map(l => { const m = l.trim().match(TIMED_LINE); return m ? m[2].trim() : l.trim(); });
+            setLyrics(out.join('\n').replace(/\n{3,}/g, '\n\n').trim());
+        }
+
+        function shiftAll(delta) {
+            setLyrics($('lyrics').value.replace(STAMP, (_all, m, s, f) => {
+                const frac = f ? +f / Math.pow(10, f.length) : 0;
+                return fmtStamp(+m * 60 + +s + frac + delta);
+            }));
+        }
+
+        function stampLine() {
+            const ta = $('lyrics');
+            const v = ta.value, pos = ta.selectionStart;
+            const start = v.lastIndexOf('\n', pos - 1) + 1;
+            let end = v.indexOf('\n', pos); if (end === -1) end = v.length;
+            const body = v.slice(start, end).replace(/^(\s*\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\])+/, '').trim();
+            const line = fmtStamp(player.currentTime || 0) + body;
+            setLyrics(v.slice(0, start) + line + v.slice(end));
+            const next = start + line.length + 1;
+            ta.focus();
+            ta.setSelectionRange(Math.min(next, ta.value.length), Math.min(next, ta.value.length));
+        }
+
+        /* ---- Live sync preview ---- */
+        let syncLines = [], syncIndex = -1;
+
+        function renderSyncPane() {
+            syncLines = parseLrc($('lyrics').value);
+            syncIndex = -1;
+            const pane = $('syncPane');
+            pane.innerHTML = '';
+            if (!syncLines.length) { pane.innerHTML = '<div class="hint">No timed lines to preview.</div>'; return; }
+            syncLines.forEach((l, i) => {
+                const div = document.createElement('div');
+                div.className = 'syncline';
+                div.innerHTML = '<span class="t"></span><span class="x"></span>';
+                div.firstChild.textContent = fmtStamp(l.t).slice(1, -1);
+                div.lastChild.textContent = l.text || '♪';
+                div.onclick = () => { player.currentTime = l.t; player.play(); };
+                pane.appendChild(div);
+            });
+            highlight();
+        }
+
+        function highlight() {
+            if (!syncLines.length) return;
+            const t = player.currentTime;
+            let i = -1;
+            while (i + 1 < syncLines.length && syncLines[i + 1].t <= t + 0.05) i++;
+            if (i === syncIndex) return;
+            syncIndex = i;
+            const pane = $('syncPane');
+            [...pane.children].forEach((el, k) => {
+                el.classList.toggle('now', k === i);
+                el.classList.toggle('past', k < i);
+            });
+            const cur = pane.children[i];
+            if (cur) pane.scrollTop = cur.offsetTop - pane.clientHeight / 3;
+        }
+
+        function togglePreview() {
+            const on = $('lyricsArea').classList.toggle('preview');
+            $('previewBtn').textContent = on ? '■ Hide preview' : '▶ Sync preview';
+            if (on) renderSyncPane();
+        }
+
+        player.addEventListener('timeupdate', highlight);
+        player.addEventListener('seeked', () => { syncIndex = -2; highlight(); });
+        player.addEventListener('loadedmetadata', () => {
+            if (isFinite(player.duration)) $('durationInfo').textContent = fmtTime(player.duration);
+            lyricsChanged();
+        });
+
+        /* ---- Lyrics finder ---- */
+        function toggleFinder() {
+            const open = $('finder').classList.toggle('open');
+            if (open && !$('fTitle').value) { $('fArtist').value = $('artist').value; $('fTitle').value = $('title').value; $('fAlbum').value = $('album').value; }
+        }
+
+        function candidateCard(c) {
+            const card = document.createElement('div');
+            card.className = 'cand';
+            const head = document.createElement('div');
+            head.className = 'cand-head';
+            const kindClass = c.kind === 'synced' ? 'yes' : c.kind === 'instrumental' ? 'cancel' : 'info';
+            head.innerHTML = '<span class="pill info src"></span><span class="pill ' + kindClass + '"></span><span class="cand-title"></span>';
+            head.children[0].textContent = c.source;
+            head.children[1].textContent = c.kind || '?';
+            head.children[2].textContent = c.artist + ' — ' + c.title;
+            const meta = document.createElement('div');
+            meta.className = 'cand-meta';
+            const bits = [];
+            if (c.album) bits.push(c.album);
+            if (c.duration) bits.push(fmtTime(c.duration) + (c.delta !== null && c.delta !== undefined ? ' (Δ ' + Math.round(c.delta) + 's)' : ''));
+            bits.push('match ' + Math.round(Math.min(c.score, 1) * 100) + '%');
+            if (c.reasons && c.reasons.length) bits.push(c.reasons.join('; '));
+            meta.textContent = bits.join(' · ');
+            card.append(head, meta);
+            if (c.text) {
+                const pre = document.createElement('pre');
+                pre.textContent = c.text;
+                const actions = document.createElement('div');
+                actions.className = 'cand-actions';
+                const use = document.createElement('button');
+                use.className = 'btn small'; use.textContent = 'Use these lyrics';
+                use.onclick = () => {
+                    if ($('lyrics').value.trim() && !confirm('Replace the current lyrics?')) return;
+                    setLyrics(c.text);
+                    toast('Lyrics inserted — remember to save.');
+                };
+                const more = document.createElement('button');
+                more.className = 'btn ghost small'; more.textContent = 'Show all';
+                more.onclick = () => { pre.classList.toggle('full'); more.textContent = pre.classList.contains('full') ? 'Show less' : 'Show all'; };
+                actions.append(use, more);
+                card.append(pre, actions);
+            }
+            return card;
+        }
+
+        async function searchLyrics() {
+            const btn = $('searchBtn'), box = $('finderResults');
+            btn.disabled = true;
+            box.className = 'hint';
+            box.textContent = 'Searching LRCLIB, NetEase and Genius… this can take 10–20 s on the Pi.';
+            try {
+                const res = await fetch('/api/lyrics/search', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ path, artist: $('fArtist').value, title: $('fTitle').value, album: $('fAlbum').value })
+                });
+                const data = await res.json().catch(() => ({ error: 'HTTP ' + res.status }));
+                box.className = '';
+                box.innerHTML = '';
+                if (data.error) { box.className = 'hint'; box.textContent = data.error; return; }
+                if (!data.candidates.length) {
+                    const p = document.createElement('div');
+                    p.className = 'hint';
+                    p.textContent = 'No verified match. Try simplifying the title or artist (e.g. drop "feat." or the remaster note).';
+                    box.appendChild(p);
+                }
+                data.candidates.forEach(c => box.appendChild(candidateCard(c)));
+                if (data.rejected.length) {
+                    const det = document.createElement('details');
+                    det.className = 'rejected';
+                    det.innerHTML = '<summary></summary><ul></ul>';
+                    det.firstChild.textContent = data.rejected.length + ' rejected result(s) — why they did not match';
+                    data.rejected.forEach(c => {
+                        const li = document.createElement('li');
+                        li.textContent = c.source + ': ' + c.artist + ' — ' + c.title
+                            + (c.duration ? ' (' + fmtTime(c.duration) + ')' : '') + ' → ' + (c.reasons.join('; ') || 'low score');
+                        det.lastChild.appendChild(li);
+                    });
+                    box.appendChild(det);
+                }
+            } catch (err) {
+                box.className = 'hint';
+                box.textContent = 'Search failed: ' + err.message;
+            } finally {
+                btn.disabled = false;
+            }
+        }
+        ['fArtist', 'fTitle', 'fAlbum'].forEach(id => $(id).addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); searchLyrics(); } }));
+
+        /* ---- Cover ---- */
         function refreshCover() {
-            const img = document.getElementById('currentCover');
-            const none = document.getElementById('noCover');
+            const img = $('currentCover');
+            const none = $('noCover');
             img.style.display = 'none';
             none.style.display = 'flex';
-            const url = '/api/cover?path=' + encodeURIComponent(path) + '&t=' + Date.now();
+            const url = '/api/cover?path=' + enc(path) + '&t=' + Date.now();
             const probe = new Image();
             probe.onload = () => { img.src = url; img.style.display = 'block'; none.style.display = 'none'; };
             probe.onerror = () => { img.style.display = 'none'; none.style.display = 'flex'; };
@@ -95,15 +453,15 @@
         }
 
         function setCoverStatus(msg, isError) {
-            const el = document.getElementById('coverStatus');
+            const el = $('coverStatus');
             el.textContent = msg || '';
             el.className = 'cover-status' + (msg ? (isError ? ' error' : ' ok') : '');
         }
 
-        document.getElementById('coverFile').addEventListener('change', (e) => {
+        $('coverFile').addEventListener('change', (e) => {
             pendingCoverFile = null;
-            document.getElementById('uploadCoverBtn').disabled = true;
-            document.getElementById('coverInfo').textContent = '';
+            $('uploadCoverBtn').disabled = true;
+            $('coverInfo').textContent = '';
             setCoverStatus('');
             const f = e.target.files[0];
             if (!f) return;
@@ -112,57 +470,53 @@
                 return;
             }
             if (f.size > MAX_BYTES) {
-                setCoverStatus("File too large (" + Math.round(f.size/1024) + "KB). Max is 5MB.", true);
+                setCoverStatus("File too large (" + Math.round(f.size / 1024) + "KB). Max is 5MB.", true);
                 return;
             }
             const url = URL.createObjectURL(f);
             const img = new Image();
             img.onload = () => {
-                URL.revokeObjectURL(url);
-                const info = img.naturalWidth + "×" + img.naturalHeight + "px, " + Math.round(f.size/1024) + "KB";
+                const info = img.naturalWidth + "×" + img.naturalHeight + "px, " + Math.round(f.size / 1024) + "KB";
                 if (img.naturalWidth < MIN_DIM || img.naturalHeight < MIN_DIM) {
+                    URL.revokeObjectURL(url);
                     setCoverStatus("Too small (" + info + "). Minimum is 300×300px.", true);
                     return;
                 }
                 if (img.naturalWidth > MAX_DIM || img.naturalHeight > MAX_DIM) {
+                    URL.revokeObjectURL(url);
                     setCoverStatus("Too large (" + info + "). Maximum is 3000×3000px.", true);
                     return;
                 }
                 let note = info;
-                if (img.naturalWidth !== img.naturalHeight) {
-                    note += " — non-square, will be center-cropped to square.";
-                }
-                if (Math.max(img.naturalWidth, img.naturalHeight) > 1000) {
-                    note += " Will be resized to max 1000px.";
-                }
-                document.getElementById('coverInfo').textContent = note;
-                // Show selected image as preview
-                const prev = document.getElementById('currentCover');
-                prev.src = URL.createObjectURL(f);
+                if (img.naturalWidth !== img.naturalHeight) note += " — non-square, will be center-cropped to square.";
+                if (Math.max(img.naturalWidth, img.naturalHeight) > 1000) note += " Will be resized to max 1000px.";
+                $('coverInfo').textContent = note;
+                const prev = $('currentCover');
+                prev.src = url;
                 prev.style.display = 'block';
-                document.getElementById('noCover').style.display = 'none';
+                $('noCover').style.display = 'none';
                 pendingCoverFile = f;
-                document.getElementById('uploadCoverBtn').disabled = false;
+                $('uploadCoverBtn').disabled = false;
                 setCoverStatus("Ready to upload.", false);
             };
-            img.onerror = () => setCoverStatus("Could not read image file.", true);
+            img.onerror = () => { URL.revokeObjectURL(url); setCoverStatus("Could not read image file.", true); };
             img.src = url;
         });
 
-        document.getElementById('uploadCoverBtn').addEventListener('click', () => {
+        $('uploadCoverBtn').addEventListener('click', () => {
             if (!pendingCoverFile) return;
-            const btn = document.getElementById('uploadCoverBtn');
+            const btn = $('uploadCoverBtn');
             btn.disabled = true;
             setCoverStatus("Uploading...", false);
             const fd = new FormData();
             fd.append('file', pendingCoverFile);
-            fetch('/api/cover?path=' + encodeURIComponent(path), { method: 'POST', body: fd })
+            fetch('/api/cover?path=' + enc(path), { method: 'POST', body: fd })
                 .then(res => res.json().then(d => ({ status: res.status, body: d })))
                 .then(({ status, body }) => {
                     if (body.success) {
                         setCoverStatus("Cover updated!", false);
-                        document.getElementById('coverFile').value = '';
-                        document.getElementById('coverInfo').textContent = '';
+                        $('coverFile').value = '';
+                        $('coverInfo').textContent = '';
                         pendingCoverFile = null;
                         refreshCover();
                     } else {
@@ -172,47 +526,13 @@
                 })
                 .catch(err => { setCoverStatus("Upload failed: " + err, true); btn.disabled = false; });
         });
-        
-        // Load tags
-        fetch('/api/tags?path=' + encodeURIComponent(path))
-            .then(res => res.json())
-            .then(data => {
-                document.getElementById('loading').style.display = 'none';
-                if(data.error) {
-                    alert("Error loading tags: " + data.error);
-                    return;
-                }
-                document.getElementById('editForm').style.display = 'block';
-                document.getElementById('coverSection').style.display = 'flex';
-                refreshCover();
-                document.getElementById('title').value = data.title || '';
-                document.getElementById('artist').value = data.artist || '';
-                document.getElementById('album').value = data.album || '';
-                document.getElementById('lyrics').value = data.lyrics || '';
-            });
 
-        function saveTags(e) {
-            e.preventDefault();
-            const data = {
-                path: path,
-                title: document.getElementById('title').value,
-                artist: document.getElementById('artist').value,
-                album: document.getElementById('album').value,
-                lyrics: document.getElementById('lyrics').value
-            };
-            
-            fetch('/api/tags', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(data)
-            }).then(res => res.json()).then(resData => {
-                if(resData.success) {
-                    alert('Tags saved successfully!');
-                    window.location.href = '/';
-                } else {
-                    alert('Error: ' + resData.error);
-                }
-            });
+        if (path) {
+            player.src = '/api/audio?path=' + enc(path);
+            refreshCover();
+            loadTags();
+        } else {
+            $('loading').textContent = 'No file selected.';
         }
     </script>
 </body>
