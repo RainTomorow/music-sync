@@ -109,6 +109,13 @@ tmux attach -t webapp
 
 ---
 
+## 🎧 Android Player (`music-sync-player`, separate repo)
+
+- Private fork of Gramophone (GPL-3.0): `https://github.com/RainTomorow/music-sync-player`. It installs as `com.musicsync.player` ("Gramophone+"). CI builds the APK on every push to `main` and publishes it to the `latest` release.
+- **Shares matching logic with this repo:** its `autotag` module is a Kotlin port of `lyrics.py` and the album/cover rules in `bot.py`. A parity fixture generated from `lyrics.py` must match exactly. When matching changes here, port the change and regenerate the fixture there.
+- Writes the same tags as `manual_tagger.py`: Vorbis `LYRICS`, ID3 `USLT`, MP4 `©lyr`, track and disc as `n/total`.
+- Adds: a black theme, a tag editor, online auto-fill and batch "fill missing", bit-perfect USB DAC output (Android 14+), and live `.m3u` sync. Playlists that music-sync rewrites are picked up when the app comes to the foreground.
+
 ## 🪟 Windows Client (`windows-app/`)
 
 - **Go** port of the Android sync app; single `MusicSync.exe`; UI opens as an Edge `--inprivate --app` window (falls back to the default browser); the app exits on the page's `pagehide` beacon (`/api/bye`) or after 3 idle minutes. Never use `--user-data-dir`: Edge silently signs that profile into the user's Microsoft account. Don't add embedded-browser libs like go-webview2: its in-memory DLL loader (go-winloader) made Defender flag the exe as Wacatac!ml. Own Git repo: `https://github.com/RainTomorow/music-sync-windows` (private).
