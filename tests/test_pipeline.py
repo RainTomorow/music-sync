@@ -162,7 +162,7 @@ class Pipeline(unittest.TestCase):
         self.assertEqual((tags["album"], tags["date"]), ("Ночная смена", "1988"))
         self.assertEqual(tags["lyrics"], CYR_SYNCED)
         self.assertEqual(check_enrichment(final), {"has_art": True, "has_synced_lyrics": True,
-                                                   "has_unsynced_lyrics": False})
+                                                   "has_unsynced_lyrics": False, "instrumental": False})
         self.assertIn("[lyrics_fallback] found SYNCED via lrclib", log)
         self.assertNotIn("https://api.deezer.com/search", web.urls)
         self.assertFalse(any(u.startswith("https://coverartarchive.org/") for u in web.urls))
@@ -173,6 +173,41 @@ class Pipeline(unittest.TestCase):
         final, _log = self.run_pipeline("song.mp3")
         self.assertFalse(any("lrclib" in u or "163.com" in u or "genius" in u for u in web.urls))
         self.assertEqual(read_tags(str(final))["lyrics"], F.SYNCED)
+
+    def test_track_is_tagged_instrumental_when_no_source_has_lyrics(self):
+        F.make_flac(self.work / "incoming" / "a.flac", 215.0, artist="Artist", title="Song")
+        web = self.web({lyrics.LRCLIB_SEARCH: [lrc_item(1, "Artist", "Song", 215.0, None, None, instrumental=True)]})
+        final, log = self.run_pipeline("a.flac")
+        self.assertEqual(read_tags(str(final))["lyrics"], "[Instrumental]")
+        self.assertEqual(check_enrichment(final), {"has_art": False, "has_synced_lyrics": False,
+                                                   "has_unsynced_lyrics": False, "instrumental": True})
+        self.assertIn("[lyrics_fallback] instrumental per lrclib (Artist - Song): tagged [Instrumental]", log)
+        self.assertTrue(any("genius" in u for u in web.urls))
+
+    def test_instrumental_title_is_tagged_without_a_lyrics_search(self):
+        F.make_flac(self.work / "incoming" / "a.flac", 215.0, artist="Artist", title="Song (Instrumental)")
+        web = self.web({})
+        final, log = self.run_pipeline("a.flac")
+        self.assertEqual(read_tags(str(final))["lyrics"], "[Instrumental]")
+        self.assertIn("[lyrics_fallback] the title says instrumental: tagged [Instrumental]", log)
+        self.assertFalse(any("lrclib" in u or "163.com" in u or "genius" in u for u in web.urls))
+
+    def test_marked_instrumental_track_is_not_looked_up_again(self):
+        F.make_mp3(self.work / "incoming" / "song.mp3", title="Song", artist="Artist", uslt="[Instrumental]")
+        web = self.web({})
+        final, log = self.run_pipeline("song.mp3")
+        self.assertEqual(read_tags(str(final))["lyrics"], "[Instrumental]")
+        self.assertIn("[lyrics] skipped: marked instrumental", log)
+        self.assertFalse(any("lrclib" in u or "163.com" in u or "genius" in u for u in web.urls))
+
+    def test_instrumental_verdict_never_replaces_lyrics(self):
+        F.make_flac(self.work / "incoming" / "a.flac", 215.0, artist="Artist", title="Song (Instrumental)",
+                    lyrics=F.PLAIN)
+        self.web({lyrics.LRCLIB_SEARCH: [lrc_item(1, "Artist", "Song (Instrumental)", 215.0, None, None,
+                                                  instrumental=True)]})
+        final, log = self.run_pipeline("a.flac")
+        self.assertEqual(read_tags(str(final))["lyrics"], F.PLAIN)
+        self.assertIn("[lyrics_fallback] instrumental per lrclib, but kept the file's lyrics", log)
 
     def test_beet_write_only_reruns_after_a_failed_import_write(self):
         F.make_flac(self.work / "incoming" / "a.flac", 200, artist="Band", title="Track")

@@ -180,6 +180,26 @@ def version_markers(title: str) -> set:
     return found
 
 
+_INSTRUMENTAL_WORDS = {"instrumental", "inst", "инструментал", "纯音乐", "インスト"}
+
+
+def is_instrumental_title(title: str) -> bool:
+    """'Song (Instrumental)', 'Song [Inst. ver.]', 'Song - Instrumental Version': a bracket or
+    dash tail made only of an instrumental marker and noise words. Karaoke and off-vocal
+    versions don't count (their lyrics are sung along to), nor does 'Live at the ... Inst.'."""
+    t = (title or "").strip()
+    parts = [m.group() for m in _BRACKETED.finditer(t)]
+    m = _DASH_TAIL.search(_BRACKETED.sub("", t).strip())
+    if m:
+        parts.append(m.group(1))
+    for part in parts:
+        words = _WORD.findall(fold(part))
+        if any(w in _INSTRUMENTAL_WORDS for w in words) and all(
+                w in _INSTRUMENTAL_WORDS or w in _NOISE_WORDS or w == "ver" or _YEAR.match(w) for w in words):
+            return True
+    return False
+
+
 def title_similarity(query: str, cand: str) -> float:
     return max(similarity(split_title(query)[0], split_title(cand)[0]), similarity(query, cand))
 
@@ -539,10 +559,16 @@ def prepare_text(q: Query, c: Candidate) -> bool:
 
 
 def _confirm_instrumental(q: Query, c: Candidate) -> bool:
-    """An 'instrumental' flag only counts for the same recording."""
+    """An 'instrumental' flag only counts for the same recording: same length, an exact
+    title and artist, and not from an instrumental/karaoke release of a sung track."""
     if c.delta is None or c.delta > _tolerances(q.duration)[0]:
         c.ok = False
         c.reasons.append("marked instrumental, but for a different recording")
+    elif not score_candidate(q, c, strict=True):
+        c.reasons.append("marked instrumental, but the title/artist match is not exact")
+    elif _NO_VOCALS.search(fold(c.album)) and not any(_NO_VOCALS.search(fold(x)) for x in [q.album, *q.titles]):
+        c.ok = False
+        c.reasons.append("marked instrumental, but on an instrumental release (%s)" % c.album)
     return c.ok
 
 
@@ -785,29 +811,37 @@ def find_lyrics(artists, titles, album="", duration=None, synced_only=False, log
     """Best verified lyrics for a track, or None.
 
     Sources are tried in order and the search stops at the first verified
-    synced (or instrumental) result. Plain lyrics are only returned when no
-    source has synced ones, and never when synced_only is set.
+    synced result. Plain lyrics are only returned when no source has synced
+    ones, and never when synced_only is set. An instrumental verdict is only
+    returned when every source was asked and none has lyrics for the track;
+    when they disagree, nothing is returned.
     """
     log = log or (lambda _msg: None)
     q = make_query(artists, titles, album, duration)
     if not q.pairs:
         log("[lyrics] skipped: need both an artist and a title to verify matches")
         return None
-    best_plain = None
+    best_plain = instrumental = sung = None
     for name, source in SOURCES:
-        if name == "genius" and (synced_only or best_plain):
+        if name == "genius" and (synced_only or best_plain) and not instrumental:
             continue
         cands = source(q)
         log(_summary(name, cands))
         good = sorted((c for c in cands if c.ok), key=_rank, reverse=True)
-        if not good:
+        top = next((c for c in good if c.kind != "instrumental"), None)
+        instrumental = instrumental or next((c for c in good if c.kind == "instrumental"), None)
+        sung = sung or top
+        if instrumental and sung:
+            log("[lyrics] %s marks it instrumental but %s has lyrics: using neither"
+                % (instrumental.source, sung.source))
+            return None
+        if top is None:
             continue
-        top = good[0]
-        if top.kind in ("synced", "instrumental"):
+        if top.kind == "synced":
             return top
         if not synced_only and (best_plain is None or top.score > best_plain.score):
             best_plain = top
-    return best_plain
+    return instrumental or best_plain
 
 
 def search_all(artists, titles, album="", duration=None) -> list:

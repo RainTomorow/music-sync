@@ -22,7 +22,7 @@ from PIL import Image
 
 import lyrics
 from lyrics import artist_similarity, compact, fold, is_unknown_artist, title_similarity
-from manual_tagger import check_enrichment, duration_seconds
+from manual_tagger import INSTRUMENTAL_LYRICS, check_enrichment, duration_seconds
 
 Image.MAX_IMAGE_PIXELS = 25_000_000  # Protection against image decompression bombs
 
@@ -990,7 +990,7 @@ async def run_tagging_pipeline(work_dir: Path, original_filename: str | None = N
             had_lyrics = check_enrichment(sf)
             src_meta["artist"], src_meta["title"] = fixed["artist"], fixed["title"]
             src_meta.save()
-            if had_lyrics["has_synced_lyrics"] or had_lyrics["has_unsynced_lyrics"]:
+            if had_lyrics["has_synced_lyrics"] or had_lyrics["has_unsynced_lyrics"] or had_lyrics["instrumental"]:
                 drop_lyrics(sf)
                 log_lines.append("[identity] removed the lyrics: they belong to that other song")
             original_tags.update(fixed)
@@ -1175,7 +1175,13 @@ async def run_tagging_pipeline(work_dir: Path, original_filename: str | None = N
                 embed_cover_art(final_file, orig_art_data, orig_art_mime)
                 log_lines.append("[art_fallback] restored original embedded cover art")
 
-        if not has_synced_lyrics and title:
+        new_lyrics = note = None
+        if enrich["instrumental"]:
+            log_lines.append("[lyrics] skipped: marked instrumental")
+        elif not (has_synced_lyrics or has_unsynced_lyrics) and any(
+                lyrics.is_instrumental_title(t) for t in (original_tags.get("title"), title)):
+            new_lyrics, note = INSTRUMENTAL_LYRICS, f"the title says instrumental: tagged {INSTRUMENTAL_LYRICS}"
+        elif not has_synced_lyrics and title:
             # Original tags first: lyrics sites index the native-script title,
             # which romanization above may have replaced.
             found = lyrics.find_lyrics(
@@ -1184,14 +1190,19 @@ async def run_tagging_pipeline(work_dir: Path, original_filename: str | None = N
                 album_for_cache, duration,
                 synced_only=has_unsynced_lyrics, log=log_lines.append,
             )
-            if found and found.kind == "instrumental":
-                log_lines.append(f"[lyrics_fallback] instrumental per {found.source}, nothing to embed")
+            if found and found.kind == "instrumental" and has_unsynced_lyrics:
+                log_lines.append(f"[lyrics_fallback] instrumental per {found.source}, but kept the file's lyrics")
+            elif found and found.kind == "instrumental":
+                new_lyrics, note = INSTRUMENTAL_LYRICS, (f"instrumental per {found.source} ({found.artist} - "
+                                                         f"{found.title}): tagged {INSTRUMENTAL_LYRICS}")
             elif found:
-                fresh_meta = MutagenFile(final_file, easy=True)
-                fresh_meta["lyrics"] = found.text
-                fresh_meta.save()
-                log_lines.append(f"[lyrics_fallback] found {found.kind.upper()} via {found.source} "
-                                 f"({found.artist} - {found.title}, score {found.score:.2f})")
+                new_lyrics, note = found.text, (f"found {found.kind.upper()} via {found.source} "
+                                                f"({found.artist} - {found.title}, score {found.score:.2f})")
+        if new_lyrics:
+            fresh_meta = MutagenFile(final_file, easy=True)
+            fresh_meta["lyrics"] = new_lyrics
+            fresh_meta.save()
+            log_lines.append(f"[lyrics_fallback] {note}")
 
         fresh_meta = MutagenFile(final_file, easy=True)
         if fresh_meta:

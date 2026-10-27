@@ -116,6 +116,7 @@
                 <span id="lyricsInfo"></span>
                 <span class="sep"></span>
                 <button type="button" class="btn small" onclick="toggleFinder()">🔎 Find lyrics online</button>
+                <button type="button" class="btn ghost small" onclick="markInstrumental()" title="No vocals: the library stops listing it as missing lyrics">♪ Instrumental</button>
                 <button type="button" class="btn ghost small" id="previewBtn" onclick="togglePreview()">▶ Sync preview</button>
                 <button type="button" class="btn ghost small sync-only" onclick="shiftAll(-0.5)" title="Move every timestamp 0.5 s earlier">−0.5 s</button>
                 <button type="button" class="btn ghost small sync-only" onclick="shiftAll(0.5)" title="Move every timestamp 0.5 s later">+0.5 s</button>
@@ -214,6 +215,9 @@
         const LRC_DETECT = /\[\d{2}:\d{2}\.\d{2,3}\]/;
         const TIMED_LINE = /^((?:\s*\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\])+)(.*)$/;
         const STAMP = /\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g;
+        // Same marker as manual_tagger.INSTRUMENTAL_LYRICS / INSTRUMENTAL_RE
+        const INSTRUMENTAL = '[Instrumental]';
+        const INSTRUMENTAL_RE = /^[^\p{L}\p{N}]*(?:instrumental|инструментал)[^\p{L}\p{N}]*$/iu;
         const player = $('player');
 
         function fmtStamp(t) {
@@ -244,6 +248,8 @@
             info.className = '';
             if (!text.trim()) {
                 info.textContent = 'No lyrics';
+            } else if (INSTRUMENTAL_RE.test(text)) {
+                info.textContent = 'Instrumental · the tagger skips the lyrics search';
             } else if (synced) {
                 const lines = parseLrc(text);
                 const last = lines.length ? lines[lines.length - 1].t : 0;
@@ -271,6 +277,13 @@
             $('lyrics').value = text;
             setDirty(true);
             lyricsChanged();
+        }
+
+        function markInstrumental() {
+            const current = $('lyrics').value.trim();
+            if (current && !INSTRUMENTAL_RE.test(current) && !confirm('Replace the current lyrics?')) return;
+            setLyrics(INSTRUMENTAL);
+            toast('Marked instrumental — remember to save.');
         }
 
         function stripTimestamps() {
@@ -392,6 +405,14 @@
                 more.onclick = () => { pre.classList.toggle('full'); more.textContent = pre.classList.contains('full') ? 'Show less' : 'Show all'; };
                 actions.append(use, more);
                 card.append(pre, actions);
+            } else if (c.kind === 'instrumental' && c.ok) {
+                const actions = document.createElement('div');
+                actions.className = 'cand-actions';
+                const mark = document.createElement('button');
+                mark.className = 'btn small'; mark.textContent = 'Mark instrumental';
+                mark.onclick = markInstrumental;
+                actions.append(mark);
+                card.append(actions);
             }
             return card;
         }

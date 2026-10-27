@@ -21,6 +21,10 @@ MP4_KEYS = {"title": "\xa9nam", "artist": "\xa9ART", "album": "\xa9alb", "lyrics
 MP4_PAIRS = {"tracknumber": "trkn", "discnumber": "disk"}
 
 LRC_RE = re.compile(r"\[\d{2}:\d{2}\.\d{2,3}\]")
+# Lyrics that only say the track has no vocals. The tagger writes INSTRUMENTAL_LYRICS
+# once it is sure; the library shows such tracks as instrumental, not as plain lyrics.
+INSTRUMENTAL_LYRICS = "[Instrumental]"
+INSTRUMENTAL_RE = re.compile(r"^\W*(?:instrumental|инструментал)\W*$", re.I)
 NUMBER_PAIR_RE = re.compile(r"^\s*(\d+)\s*(?:/\s*(\d+)\s*)?$")
 
 
@@ -35,11 +39,11 @@ def _text(value) -> str:
 def inspect_audio(path, audio=None):
     """(status, tags) for the library list from a single Mutagen open.
 
-    status: has_art / has_synced_lyrics / has_unsynced_lyrics
+    status: has_art / has_synced_lyrics / has_unsynced_lyrics / instrumental
     tags:   title / artist / album
     Unreadable files report everything as missing instead of raising.
     """
-    status = {"has_art": False, "has_synced_lyrics": False, "has_unsynced_lyrics": False}
+    status = {"has_art": False, "has_synced_lyrics": False, "has_unsynced_lyrics": False, "instrumental": False}
     tags = {"title": "", "artist": "", "album": ""}
     try:
         audio = audio if audio is not None else MutagenFile(path)
@@ -90,6 +94,8 @@ def inspect_audio(path, audio=None):
         value = _text(value)
         if LRC_RE.search(value):
             status["has_synced_lyrics"] = True
+        elif INSTRUMENTAL_RE.match(value):
+            status["instrumental"] = True
         elif value.strip():
             status["has_unsynced_lyrics"] = True
     return status, tags

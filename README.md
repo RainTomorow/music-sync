@@ -4,7 +4,7 @@ A music synchronization and metadata tagging system for a Raspberry Pi 1 acting 
 
 ## Features
 
-1. **Library dashboard** (`app.py`, port 4700): search by filename/tags, filters for album art and synced/plain lyrics, per-folder views, library stats with one-click "missing art / no lyrics / plain only" filters, bulk selection helpers and track deletion.
+1. **Library dashboard** (`app.py`, port 4700): search by filename/tags, filters for album art and synced/plain lyrics, per-folder views, library stats with one-click "missing art / no lyrics / plain only / instrumental" filters, bulk selection helpers and track deletion.
 2. **Tagger queue**: run the tagger on one or many tracks. One persistent, low-priority worker processes them sequentially with a live log, and finished rows refresh in place.
 3. **Editor** (`/edit`): title, artist, album, album artist, year, track, disc, genre and lyrics; cover upload; an in-browser player; a **lyrics finder** (LRCLIB, NetEase, Genius) that shows every candidate with its match score and why the others were rejected; a live synced-lyrics preview (click a line to seek) with ±0.5 s shift and "stamp line" tools for fixing timing.
 4. **Automated enrichment** (`bot.py` + `lyrics.py`): beets/MusicBrainz tagging, original-release album and year, cover art (iTunes, Deezer, Cover Art Archive) and verified lyrics.
@@ -17,6 +17,7 @@ A music synchronization and metadata tagging system for a Raspberry Pi 1 acting 
 - Synced lyrics must come from a recording of the same length (±4 s) and must not run past the end of the track; otherwise they can only be used as plain text.
 - Live, remix, karaoke and instrumental versions, Genius translation pages and lyrics written in a different script than the title are rejected.
 - Existing synced lyrics are never replaced; existing plain lyrics are only upgraded to synced ones.
+- A track with no lyrics is marked instrumental (`[Instrumental]` in the lyrics tag) only when its title says so, such as `(Instrumental)` or `[Inst.]` (karaoke and off-vocal versions don't count), or when a source flags that exact recording as instrumental (same length, exact title and artist, not from an instrumental or karaoke release) and no source has lyrics for it. The library lists marked tracks as Instrumental instead of No lyrics, and the tagger doesn't search for them again. The editor's ♪ Instrumental button marks a track by hand.
 
 ## Project Structure
 

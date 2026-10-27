@@ -110,6 +110,16 @@ class TextMatching(unittest.TestCase):
         self.assertEqual(L.version_markers("Live Forever"), set())
         self.assertEqual(L.version_markers("Song (Remastered 2011)"), set())
 
+    def test_instrumental_titles(self):
+        for title in ("Song (Instrumental)", "Song [Inst.]", "Song - Instrumental Version", "Song (Instrumental ver.)",
+                      "Song (feat. X) [Instrumental]", "Song (Original Instrumental Mix)", "Песня (инструментал)",
+                      "曲 (インスト)"):
+            self.assertTrue(L.is_instrumental_title(title), title)
+        # Karaoke lyrics are sung along to; the rest only contain the word.
+        for title in ("Song (Karaoke Version)", "Song (Off Vocal)", "Song (Live at the Smithsonian Inst.)",
+                      "Instrumental", "Instrumental Love", "Song", None):
+            self.assertFalse(L.is_instrumental_title(title), title)
+
     def test_search_title_keeps_meaningful_versions(self):
         self.assertEqual(L.search_title("Song (feat. X) [Official Video]"), "Song")
         self.assertEqual(L.search_title("Song - Remastered 2009"), "Song")
@@ -229,11 +239,35 @@ class Engine(WebTestCase):
         self.assertIsNone(L.find_lyrics(["Artist"], ["Song"], "", 215.0, synced_only=True))
         self.assertEqual(web.count(L.GENIUS_SEARCH), 0)
 
-    def test_instrumental_stops_the_search(self):
+    def test_instrumental_needs_every_source_to_agree(self):
         web = self.use({L.LRCLIB_SEARCH: [lrc_item(1, "Artist", "Song", 215.0, None, None, instrumental=True)]})
-        c = L.find_lyrics(["Artist"], ["Song"], "", 216.0)
+        c = L.find_lyrics(["Artist"], ["Song"], "", 216.0, synced_only=True)
         self.assertEqual(c.kind, "instrumental")
-        self.assertEqual(web.count(L.NETEASE_SEARCH), 0)
+        self.assertGreater(web.count(L.NETEASE_SEARCH), 0)
+        self.assertGreater(web.count(L.GENIUS_SEARCH), 0)
+
+    def test_instrumental_flag_and_lyrics_elsewhere_give_neither(self):
+        flagged = [lrc_item(1, "Artist", "Song", 215.0, None, None, instrumental=True)]
+        log = []
+        self.use({L.LRCLIB_SEARCH: flagged,
+                  L.NETEASE_SEARCH: {"result": {"songs": [{"id": 11, "name": "Song", "artists": [{"name": "Artist"}],
+                                                           "album": {"name": "LP"}, "duration": 215000}]}},
+                  L.NETEASE_LYRIC: {"lrc": {"lyric": SYNCED}}})
+        self.assertIsNone(L.find_lyrics(["Artist"], ["Song"], "", 215.0, log=log.append))
+        self.assertIn("[lyrics] lrclib marks it instrumental but netease has lyrics: using neither", log)
+        search = {"response": {"sections": [{"type": "song", "hits": [
+            {"type": "song", "result": {"id": 2, "title": "Song", "primary_artist": {"name": "Artist"},
+                                        "url": "https://genius.com/Artist-song-lyrics", "lyrics_state": "complete"}}]}]}}
+        self.use({L.LRCLIB_SEARCH: flagged, L.GENIUS_SEARCH: search, "https://genius.com/Artist-song-lyrics": GENIUS_PAGE})
+        self.assertIsNone(L.find_lyrics(["Artist"], ["Song"], "", 215.0, synced_only=True))
+
+    def test_instrumental_flag_needs_the_exact_track(self):
+        self.use({L.LRCLIB_SEARCH: [lrc_item(1, "Artist", "Songs", 215.0, None, None, instrumental=True)]})
+        self.assertIsNone(L.find_lyrics(["Artist"], ["Song"], "", 215.0))
+        self.use({L.LRCLIB_SEARCH: [lrc_item(1, "Artist", "Song", 215.0, None, None, instrumental=True,
+                                             album="Song (Instrumental Version)")]})
+        self.assertIsNone(L.find_lyrics(["Artist"], ["Song"], "", 215.0))
+        self.assertEqual(L.find_lyrics(["Artist"], ["Song"], "Song (Instrumental Version)", 215.0).kind, "instrumental")
 
     def test_instrumental_flag_of_another_recording_is_ignored(self):
         self.use({L.LRCLIB_SEARCH: [lrc_item(1, "Artist", "Song", 300.0, None, None, instrumental=True)]})

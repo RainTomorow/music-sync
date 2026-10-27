@@ -75,13 +75,14 @@
         <span class="muted" style="font-size:0.85em;">Press <kbd>/</kbd> to search</span>
     </div>
 
-    {% set status_filter = (art_filter, synced_filter, plain_filter) %}
+    {% set status_filter = (art_filter, synced_filter, plain_filter, inst_filter) %}
     <nav class="chips">
-        <a class="chip{% if status_filter == ('', '', '') %} on{% endif %}" href="{{ link(art='', synced='', plain='', page=1) }}">All<b>{{ stats.total }}</b></a>
-        <a class="chip{% if status_filter == ('no', '', '') %} on{% endif %}" href="{{ link(art='no', synced='', plain='', page=1) }}">Missing art<b>{{ stats.known - stats.art }}</b></a>
-        <a class="chip{% if status_filter == ('', 'no', 'no') %} on{% endif %}" href="{{ link(art='', synced='no', plain='no', page=1) }}">No lyrics<b>{{ stats.no_lyrics }}</b></a>
-        <a class="chip{% if status_filter == ('', 'no', 'yes') %} on{% endif %}" href="{{ link(art='', synced='no', plain='yes', page=1) }}">Plain only<b>{{ stats.plain }}</b></a>
-        <a class="chip{% if status_filter == ('', 'yes', '') %} on{% endif %}" href="{{ link(art='', synced='yes', plain='', page=1) }}">Synced<b>{{ stats.synced }}</b></a>
+        <a class="chip{% if status_filter == ('', '', '', '') %} on{% endif %}" href="{{ link(art='', synced='', plain='', inst='', page=1) }}">All<b>{{ stats.total }}</b></a>
+        <a class="chip{% if status_filter == ('no', '', '', '') %} on{% endif %}" href="{{ link(art='no', synced='', plain='', inst='', page=1) }}">Missing art<b>{{ stats.known - stats.art }}</b></a>
+        <a class="chip{% if status_filter == ('', 'no', 'no', 'no') %} on{% endif %}" href="{{ link(art='', synced='no', plain='no', inst='no', page=1) }}">No lyrics<b>{{ stats.no_lyrics }}</b></a>
+        <a class="chip{% if status_filter == ('', 'no', 'yes', '') %} on{% endif %}" href="{{ link(art='', synced='no', plain='yes', inst='', page=1) }}">Plain only<b>{{ stats.plain }}</b></a>
+        <a class="chip{% if status_filter == ('', 'yes', '', '') %} on{% endif %}" href="{{ link(art='', synced='yes', plain='', inst='', page=1) }}">Synced<b>{{ stats.synced }}</b></a>
+        <a class="chip{% if status_filter == ('', '', '', 'yes') %} on{% endif %}" href="{{ link(art='', synced='', plain='', inst='yes', page=1) }}">Instrumental<b>{{ stats.instrumental }}</b></a>
         {% if folder %}<a class="chip folder on" href="{{ link(dir='', page=1) }}" title="Show all folders">📁 {{ 'Root Directory' if folder == '.' else folder }} ✕</a>{% endif %}
         {% if stats.known < stats.total %}<span class="muted" style="font-size:0.8em;">counts cover {{ stats.known }} of {{ stats.total }} files read so far</span>{% endif %}
     </nav>
@@ -89,7 +90,7 @@
     <form class="searchbar" method="get" action="/">
         <input type="search" id="q" name="q" value="{{ q }}" placeholder="Search filename, title, artist, album..." />
         {% if folder %}<input type="hidden" name="dir" value="{{ folder }}" />{% endif %}
-        {% for name, label, current in (('art', 'Art', art_filter), ('synced', 'Synced LRC', synced_filter), ('plain', 'Plain LRC', plain_filter)) %}
+        {% for name, label, current in (('art', 'Art', art_filter), ('synced', 'Synced LRC', synced_filter), ('plain', 'Plain LRC', plain_filter), ('inst', 'Instrumental', inst_filter)) %}
         <label>{{ label }}:
             <select name="{{ name }}">
                 <option value="" {% if not current %}selected{% endif %}>All</option>
@@ -99,7 +100,7 @@
         </label>
         {% endfor %}
         <button class="btn" type="submit">Filter</button>
-        {% if q or art_filter or synced_filter or plain_filter or folder %}
+        {% if q or art_filter or synced_filter or plain_filter or inst_filter or folder %}
         <a href="/" class="btn ghost">Reset</a>
         {% endif %}
     </form>
@@ -115,8 +116,8 @@
         <button class="btn" id="runSelBtn" onclick="runSelected()">Run Tagger for selected</button>
         <button class="btn ghost" onclick="clearSelection()">Clear</button>
         <span class="muted" style="font-size:0.85em;">Select on page:</span>
-        <button class="btn ghost small" onclick="selectWhere(r => !flagOf(r, 1) && !flagOf(r, 2))">no lyrics</button>
-        <button class="btn ghost small" onclick="selectWhere(r => !flagOf(r, 1))">not synced</button>
+        <button class="btn ghost small" onclick="selectWhere(r => !flagOf(r, 1) && !flagOf(r, 2) && !flagOf(r, 3))">no lyrics</button>
+        <button class="btn ghost small" onclick="selectWhere(r => !flagOf(r, 1) && !flagOf(r, 3))">not synced</button>
         <button class="btn ghost small" onclick="selectWhere(r => !flagOf(r, 0))">no art</button>
         <span class="sep"></span>
         <button class="btn danger" id="delSelBtn" onclick="deleteSelected()">Delete selected</button>
@@ -226,11 +227,14 @@
         function pathOf(el) { return el.closest('tr.track').dataset.path; }
         const BADGE_LABELS = ['Art', 'Synced', 'Plain'];
         function badgesHtml(flags) {
-            return BADGE_LABELS.map((label, i) => flags[i] === '1'
+            // Same as app._badges: an instrumental track shows one pill instead of Synced/Plain
+            const instrumental = flags[3] === '1' && flags.slice(1, 3) === '00';
+            const html = BADGE_LABELS.slice(0, instrumental ? 1 : 3).map((label, i) => flags[i] === '1'
                 ? '<span class="pill yes" title="Has ' + label + '">✓ ' + label + '</span>'
                 : '<span class="pill no" title="Missing ' + label + '">✗ ' + label + '</span>').join('');
+            return instrumental ? html + '<span class="pill yes" title="Instrumental: no lyrics needed">♪ Instrumental</span>' : html;
         }
-        function flagOf(row, i) { return (row.dataset.s || '000')[i] === '1'; }
+        function flagOf(row, i) { return (row.dataset.s || '0000')[i] === '1'; }
 
         /* ---- Refresh one row in place after its tag job finishes ---- */
         async function refreshRow(path) {
@@ -240,7 +244,7 @@
             const { ok, data } = await api('/api/track?path=' + encodeURIComponent(path));
             if (!ok) return;
             const st = data.status;
-            row.dataset.s = [st.has_art, st.has_synced_lyrics, st.has_unsynced_lyrics].map(x => x ? '1' : '0').join('');
+            row.dataset.s = [st.has_art, st.has_synced_lyrics, st.has_unsynced_lyrics, st.instrumental].map(x => x ? '1' : '0').join('');
             $('td.st', row).innerHTML = badgesHtml(row.dataset.s);
             const sub = [data.artist, data.title].filter(Boolean).join(' — ');
             $('.tagsub', row).textContent = sub + (data.album ? (sub ? ' [' + data.album + ']' : data.album) : '');

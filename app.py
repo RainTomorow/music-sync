@@ -33,19 +33,24 @@ CACHE_DIR = Path.home() / ".cache" / "musicsync"
 THUMB_DIR = CACHE_DIR / "thumbs"
 # v2: MP3 lyrics in USLT were always reported as plain, so v1 statuses are stale.
 META_CACHE_FILE = CACHE_DIR / "meta_cache_v2.json"
-STATUS_FILTERS = (("art", "has_art"), ("synced", "has_synced_lyrics"), ("plain", "has_unsynced_lyrics"))
+STATUS_FILTERS = (("art", "has_art"), ("synced", "has_synced_lyrics"), ("plain", "has_unsynced_lyrics"),
+                  ("inst", "instrumental"))
 
 
 def _badges(flags: str) -> Markup:
+    # An instrumental track has no lyrics to miss: one pill replaces Synced/Plain.
+    instrumental = flags[3] == "1" and flags[1:3] == "00"
     spans = []
-    for bit, label in zip(flags, ("Art", "Synced", "Plain")):
+    for bit, label in zip(flags[:1] if instrumental else flags[:3], ("Art", "Synced", "Plain")):
         cls, title, mark = ("yes", "Has", "✓") if bit == "1" else ("no", "Missing", "✗")
         spans.append(f'<span class="pill {cls}" title="{title} {label}">{mark} {label}</span>')
+    if instrumental:
+        spans.append('<span class="pill yes" title="Instrumental: no lyrics needed">♪ Instrumental</span>')
     return Markup("".join(spans))
 
 
-# All 8 badge rows prebuilt: per-row Jinja work is most of a page render on a Pi 1.
-BADGES = {flags: _badges(flags) for flags in map("".join, product("01", repeat=3))}
+# All 16 badge rows prebuilt: per-row Jinja work is most of a page render on a Pi 1.
+BADGES = {flags: _badges(flags) for flags in map("".join, product("01", repeat=len(STATUS_FILTERS)))}
 
 
 # --- Library metadata cache ---------------------------------------------------
@@ -55,10 +60,26 @@ META_CACHE = {}
 META_CACHE_SAVE_INTERVAL = 30
 _meta_state = {"dirty": False, "saved_at": 0.0}
 _meta_lock = threading.Lock()
-try:
-    META_CACHE.update(json.loads(META_CACHE_FILE.read_text(encoding="utf-8")))
-except Exception:
-    pass
+
+
+def _load_meta_cache():
+    try:
+        cache = json.loads(META_CACHE_FILE.read_text(encoding="utf-8"))
+        for rel, entry in list(cache.items()):
+            status = entry["status"]
+            if "instrumental" not in status:
+                # Saved before that status existed. Only files read as plain lyrics can be
+                # "[Instrumental]" ones, so only they are read again, not the whole library.
+                if status["has_unsynced_lyrics"]:
+                    del cache[rel]
+                else:
+                    status["instrumental"] = False
+        META_CACHE.update(cache)
+    except Exception:
+        pass
+
+
+_load_meta_cache()
 try:
     (CACHE_DIR / "meta_cache.json").unlink()
 except OSError:
@@ -142,7 +163,7 @@ def _status_matches(status: dict, filters: dict) -> bool:
 
 def _library_stats(files) -> dict:
     """Counts from cached metadata only (never opens files)."""
-    stats = {"total": len(files), "known": 0, "art": 0, "synced": 0, "plain": 0, "no_lyrics": 0}
+    stats = {"total": len(files), "known": 0, "art": 0, "synced": 0, "plain": 0, "instrumental": 0, "no_lyrics": 0}
     for item in files:
         cached = META_CACHE.get(item["rel_path"])
         if not cached:
@@ -152,7 +173,9 @@ def _library_stats(files) -> dict:
         stats["art"] += st["has_art"]
         stats["synced"] += st["has_synced_lyrics"]
         stats["plain"] += st["has_unsynced_lyrics"] and not st["has_synced_lyrics"]
-        stats["no_lyrics"] += not (st["has_synced_lyrics"] or st["has_unsynced_lyrics"])
+        has_lyrics = st["has_synced_lyrics"] or st["has_unsynced_lyrics"]
+        stats["instrumental"] += st["instrumental"] and not has_lyrics
+        stats["no_lyrics"] += not (has_lyrics or st["instrumental"])
     return stats
 
 
@@ -209,7 +232,7 @@ def index():
     _save_meta_cache_if_dirty()
     return render_template("index.html", files=page_files, q=q,
                            art_filter=filters["art"], synced_filter=filters["synced"],
-                           plain_filter=filters["plain"], folder=folder,
+                           plain_filter=filters["plain"], inst_filter=filters["inst"], folder=folder,
                            page=page, total_pages=total_pages, total=total, per_page=PER_PAGE,
                            stats=_library_stats(all_files), link=link, badges=BADGES)
 

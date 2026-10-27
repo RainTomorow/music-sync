@@ -1,4 +1,5 @@
 import io
+import json
 import os
 import shutil
 import sys
@@ -110,6 +111,32 @@ class WebApp(unittest.TestCase):
         self.assertEqual(self.captured["page"], 1)
         self.assertEqual(self.captured["link"](page=2), "/?q=band&art=no&page=2")
         self.assertEqual(self.captured["link"](q="", art="", page=1), "/")
+
+    def test_instrumental_tracks(self):
+        F.make_flac(A.MUSIC_DIR / "Rock/g inst.flac", 200, title="Inst", artist="Band", lyrics="[Instrumental]")
+        F.make_mp3(A.MUSIC_DIR / "Rock/h inst.mp3", title="Inst", artist="Other", uslt="Instrumental")
+        A._invalidate_scan()
+        files = self.index()
+        for rel in ("Rock/g inst.flac", "Rock/h inst.mp3"):
+            self.assertEqual(files[rel]["flags"], "0001")
+        self.assertIn("♪ Instrumental", A.BADGES["0001"])
+        self.assertNotIn("Plain", A.BADGES["0001"])
+        self.assertEqual((self.captured["stats"]["instrumental"], self.captured["stats"]["no_lyrics"]), (2, 5))
+        self.assertEqual(set(self.index("?inst=yes")), {"Rock/g inst.flac", "Rock/h inst.mp3"})
+        self.assertNotIn("Rock/g inst.flac", self.index("?synced=no&plain=no&inst=no"))
+        self.assertTrue(self.client.get("/api/track?path=Rock/g%20inst.flac").get_json()["status"]["instrumental"])
+
+    def test_cache_saved_before_the_instrumental_status(self):
+        old = {"a.flac": {"mtime": 1, "status": {"has_art": True, "has_synced_lyrics": True,
+                                                 "has_unsynced_lyrics": False}, "tags": {}},
+               "b.flac": {"mtime": 1, "status": {"has_art": False, "has_synced_lyrics": False,
+                                                 "has_unsynced_lyrics": True}, "tags": {}}}
+        A.META_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        A.META_CACHE_FILE.write_text(json.dumps(old), encoding="utf-8")
+        self.addCleanup(A.META_CACHE_FILE.unlink)
+        A._load_meta_cache()
+        self.assertEqual(set(A.META_CACHE), {"a.flac"}, "plain-lyrics entries may be [Instrumental] ones")
+        self.assertFalse(A.META_CACHE["a.flac"]["status"]["instrumental"])
 
     def test_page_renders_special_paths_safely(self):
         html = self.client.get("/").get_data(as_text=True)
