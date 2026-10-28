@@ -1,6 +1,8 @@
 import asyncio
 import difflib
 import hashlib
+import html
+import json
 import logging
 import os
 import re
@@ -609,6 +611,177 @@ def fetch_original_release_data(artist: str, title: str, mb_trackid: str = None,
         "is_soundtrack": is_soundtrack
     }
 
+# --- Bandcamp -----------------------------------------------------------------
+# Albums MusicBrainz doesn't list are often on the artist's own Bandcamp. Bandcamp's
+# search page sits behind a browser check, so the artist's site comes from MusicBrainz's
+# URL relations; the album is the one the album tag names, and it only counts when the
+# track's title and length are on it. It adds the full release date and the track count;
+# its art isn't used (artists often replace old covers there).
+
+BANDCAMP_SITE = re.compile(r"^https://[a-z0-9-]+\.bandcamp\.com/?$")
+_BANDCAMP_LINK = re.compile(r'<a href="(/album/[^"?#]+)[^"]*"[^>]*>(?:(?!</a>).)*?<p class="title">\s*([^<]+?)\s*<', re.S)
+_BANDCAMP_DATE = re.compile(r"(\d{1,2}) ([A-Za-z]{3}) (\d{4})")
+_MONTHS = {m: i for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun",
+                                       "jul", "aug", "sep", "oct", "nov", "dec"), 1)}
+BANDCAMP_DURATION_TOLERANCE = 2.0  # seconds
+_bandcamp_cache: dict = {}
+
+
+def _bandcamp_cached(key, fetch):
+    """Answers are reused for the worker's lifetime; failed requests (None) are retried."""
+    if key not in _bandcamp_cache:
+        value = fetch()
+        if value is None:
+            return None
+        if len(_bandcamp_cache) > 500:
+            _bandcamp_cache.clear()
+        _bandcamp_cache[key] = value
+    return _bandcamp_cache[key]
+
+
+def _bandcamp_get(url: str):
+    try:
+        r = http().get(url, headers={"User-Agent": lyrics.USER_AGENT}, timeout=15)
+    except requests.RequestException:
+        return None
+    return r.text if r.status_code == 200 else None
+
+
+def _tralbum(page: str) -> dict | None:
+    m = re.search(r'data-tralbum="([^"]*)"', page)
+    try:
+        data = json.loads(html.unescape(m.group(1))) if m else None
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _bandcamp_date(text) -> str | None:
+    """'26 May 2013 00:00:00 GMT' -> '2013-05-26'."""
+    m = _BANDCAMP_DATE.search(text or "")
+    month = m and _MONTHS.get(m.group(2).lower())
+    return f"{m.group(3)}-{month:02d}-{int(m.group(1)):02d}" if month else None
+
+
+def _bandcamp_sites(artist: str) -> list[str] | None:
+    def fetch():
+        r = _mb_get("https://musicbrainz.org/ws/2/artist/",
+                    params={"query": f'artist:"{_lucene(artist)}"', "fmt": "json", "limit": 5})
+        if r.status_code != 200:
+            return None
+        found = [a for a in r.json().get("artists", [])
+                 if a.get("id") and int(a.get("score", 0)) >= 90 and is_valid_artist(a.get("name", ""), artist)]
+        sites = []
+        for a in found[:2]:
+            rel = _mb_get(f"https://musicbrainz.org/ws/2/artist/{a['id']}", params={"inc": "url-rels", "fmt": "json"})
+            if rel.status_code != 200:
+                return None
+            for link in rel.json().get("relations", []):
+                url = (link.get("url") or {}).get("resource", "")
+                if link.get("type") == "bandcamp" and BANDCAMP_SITE.match(url):
+                    sites.append(url.rstrip("/"))
+        return sites
+    try:
+        return _bandcamp_cached(("sites", fold(artist)), fetch)
+    except (requests.RequestException, ValueError):
+        return None
+
+
+def _bandcamp_albums(site: str) -> dict | None:
+    """Album title -> page URL, from the artist's discography (or the album a one-release site shows)."""
+    def fetch():
+        page = _bandcamp_get(site + "/music")
+        if page is None:
+            return None
+        albums = {}
+        for m in re.finditer(r'data-client-items="([^"]*)"', page):
+            try:
+                items = json.loads(html.unescape(m.group(1)))
+            except ValueError:
+                continue
+            for item in items if isinstance(items, list) else []:
+                url = item.get("page_url") or "" if isinstance(item, dict) else ""
+                if url.startswith("/album/") and item.get("type") == "album" and item.get("title"):
+                    albums[item["title"]] = site + url
+        for m in _BANDCAMP_LINK.finditer(page):
+            albums.setdefault(html.unescape(m.group(2)).strip(), site + m.group(1))
+        single = _tralbum(page)
+        url = str((single or {}).get("url") or "")
+        if single and single.get("item_type") == "album" and url.startswith(site + "/album/"):
+            albums.setdefault((single.get("current") or {}).get("title") or "", url)
+        return albums or None  # nothing parsed: a changed or challenge page, so try again next time
+    return _bandcamp_cached(("albums", site), fetch)
+
+
+def _bandcamp_album(url: str) -> dict | None:
+    def fetch():
+        page = _bandcamp_get(url)
+        if page is None:
+            return None
+        data = _tralbum(page)
+        if data is None:
+            return None
+        tracks = [t for t in data.get("trackinfo") or [] if isinstance(t, dict)]
+        return {"album": (data.get("current") or {}).get("title") or "", "artist": data.get("artist") or "",
+                "date": _bandcamp_date(data.get("album_release_date") or (data.get("current") or {}).get("release_date")),
+                "tracks": [(t.get("title") or "", t.get("duration"), t.get("track_num")) for t in tracks]}
+    return _bandcamp_cached(("album", url), fetch)
+
+
+def bandcamp_release(artist: str, title: str, album: str, duration, alt_titles=()) -> dict | None:
+    """The track on the artist's Bandcamp album the album tag names:
+    {'album', 'date' ('YYYY-MM-DD' or None), 'track', 'total', 'url'}, or None."""
+    target = clean_album_name(album or "")
+    if not (artist and title and target and duration):
+        return None
+    titles = (title, *alt_titles)
+    for site in _bandcamp_sites(artist) or []:
+        for name, url in (_bandcamp_albums(site) or {}).items():
+            if difflib.SequenceMatcher(None, clean_album_name(name), target).ratio() < 0.9:
+                continue
+            data = _bandcamp_album(url)
+            if not data or not is_valid_artist(data["artist"], artist):
+                continue
+            for track_title, length, number in data["tracks"]:
+                if is_same_title(track_title, titles) and isinstance(length, (int, float)) \
+                        and abs(length - duration) <= BANDCAMP_DURATION_TOLERANCE:
+                    return {"album": data["album"], "date": data["date"], "url": url,
+                            "track": number if isinstance(number, int) else None, "total": len(data["tracks"])}
+    return None
+
+
+def apply_bandcamp(path: Path, found: dict, log_lines: list):
+    """Adds precision only: a full date where the tag has just that year (or nothing),
+    the track number and count where they're missing. Never replaces other values."""
+    meta = MutagenFile(path, easy=True)
+    if meta is None:
+        return
+    added, kept = [], []
+    date = (meta.get("date") or [""])[0].strip()
+    if found["date"] and (not date or date == found["date"][:4]):
+        meta["date"] = found["date"]
+        added.append(f"date {date or '-'} -> {found['date']}")
+    elif found["date"] and date != found["date"]:
+        kept.append(f"kept date {date} (Bandcamp: {found['date']})")
+    number, _, total = (meta.get("tracknumber") or [""])[0].partition("/")
+    number, total = number.strip().lstrip("0"), total.strip()
+    if found["track"] and number in ("", str(found["track"])):
+        if path.suffix.lower() in (".flac", ".ogg", ".oga", ".opus"):  # Vorbis comments: TRACKTOTAL
+            if not number:
+                meta["tracknumber"] = str(found["track"])
+                added.append(f"track {found['track']}")
+            if not (total or meta.get("tracktotal") or meta.get("totaltracks")):
+                meta["tracktotal"] = str(found["total"])
+                added.append(f"track total {found['total']}")
+        elif not total:
+            meta["tracknumber"] = f"{found['track']}/{found['total']}"
+            added.append(f"track {found['track']}/{found['total']}")
+    if added:
+        meta.save()
+    log_lines.append(f"[bandcamp] {found['album']} ({found['date'] or '?'}), track {found['track']} of {found['total']}: "
+                     f"{', '.join(added + kept) or 'nothing to add'} ({found['url']})")
+
+
 CANONICAL_TAGS = ["title", "artist", "album", "albumartist", "date", "tracknumber", "discnumber", "genre", "lyrics"]
 
 def pre_clean_file(path: Path):
@@ -659,7 +832,8 @@ def clean_tags(path: Path):
             audio.metadata_blocks = new_blocks
             
             if audio.tags:
-                keep_keys = {"title", "artist", "album", "albumartist", "date", "tracknumber", "discnumber", "genre", "lyrics", "syncedlyrics"}
+                keep_keys = {"title", "artist", "album", "albumartist", "date", "tracknumber", "tracktotal", "totaltracks",
+                             "discnumber", "genre", "lyrics", "syncedlyrics"}
                 kept_tags = [(k, v) for k, v_list in audio.tags.items() if k.lower() in keep_keys for v in v_list]
                 audio.tags.clear()
                 for k, v in kept_tags:
@@ -672,7 +846,7 @@ def clean_tags(path: Path):
     else:
         easy = MutagenFile(path, easy=True)
         if easy:
-            kept = {k: easy[k] for k in CANONICAL_TAGS if k in easy and easy[k]}
+            kept = {k: easy[k] for k in (*CANONICAL_TAGS, "tracktotal") if k in easy and easy[k]}
             easy.clear()
             for k, v in kept.items():
                 easy[k] = v
@@ -919,14 +1093,17 @@ def corrected_identity(tags: dict, fn: dict) -> dict | None:
 
     The filename alone is not enough ("A1 - Waiting Around", "06. Glass Road - Remy Holloway",
     "Liberty _Harbor Fields Festival_"): the artist tag must contradict a filename artist
-    that the album artist confirms.
+    that the album artist confirms, and the album artist must not name the tagged artist
+    too ("Remy Holloway with Calvin Brooks & The Pilots" credits both).
     """
     artist, albumartist = tags.get("artist"), tags.get("albumartist")
     if not (fn.get("artist") and artist and albumartist) or is_unknown_artist(albumartist):
         return None
-    confirmed = _comparable(fn["artist"], albumartist) \
-        and _name_score(fn["artist"], albumartist, artist_similarity) >= AGREE_MIN
-    if confirmed and names_conflict(fn["artist"], artist, artist_similarity):
+
+    def credited(name):
+        return _comparable(name, albumartist) and _name_score(name, albumartist, artist_similarity) >= AGREE_MIN
+
+    if credited(fn["artist"]) and not credited(artist) and names_conflict(fn["artist"], artist, artist_similarity):
         return {"artist": fn["artist"], "title": fn["title"]}
     return None
 
@@ -1174,6 +1351,12 @@ async def run_tagging_pipeline(work_dir: Path, original_filename: str | None = N
             elif not enrich["has_art"] and orig_art_data:
                 embed_cover_art(final_file, orig_art_data, orig_art_mime)
                 log_lines.append("[art_fallback] restored original embedded cover art")
+
+        if not (fetched_data and fetched_data.get("album")):
+            found_bc = bandcamp_release(artist, title, tags.get("album"), duration,
+                                        alt_titles=tuple(t for t in [original_tags.get("title")] if t))
+            if found_bc:
+                apply_bandcamp(final_file, found_bc, log_lines)
 
         new_lyrics = note = None
         if enrich["instrumental"]:

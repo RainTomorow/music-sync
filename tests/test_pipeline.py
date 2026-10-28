@@ -1,4 +1,5 @@
 import asyncio
+import html
 import json
 import os
 import shutil
@@ -55,6 +56,13 @@ class FakeSession:
 
 
 MB_RECORDING = "https://musicbrainz.org/ws/2/recording/"
+# vxlprt - Quiet Collateral (2013) as Bandcamp lists it
+QUIET_COLLATERAL = [
+    ("Step In (Intro)", 33.5937), ("Put On Something Nice", 236.382), ("How To Hide A Ladder", 198.4),
+    ("Classic Velvet Robbery", 226.952), ("Clever Way To Use The Sliding Doors", 196.624),
+    ("Friendly Smoke", 169.221), ("Laundry Service", 199.445), ("Generic Bank Heist Song", 182.544),
+    ("Gold Watch", 243.488), ("Getaway Gone Wrong", 164.807), ("City of Neon", 181.682),
+    ("Quiet Collateral (Outro)", 77.4794)]
 
 
 def mb_release(album, date, status="Official", ptype="Album", types=(), rg=None):
@@ -371,6 +379,67 @@ class Pipeline(unittest.TestCase):
         self.assertTrue(check_enrichment(final)["has_art"])
         self.assertIn("[verify] rejected hybrid match 'Tera feat. NOVA - Velvet glitcH'", log)
 
+    def bandcamp_web(self):
+        """vxlprt's Bandcamp as MusicBrainz links it; Quiet Collateral isn't on MusicBrainz."""
+        bot._bandcamp_cache.clear()
+        self.addCleanup(bot._bandcamp_cache.clear)
+        tralbum = {"artist": "vxlprt", "item_type": "album", "album_release_date": "26 May 2013 00:00:00 GMT",
+                   "current": {"title": "Quiet Collateral", "release_date": "26 May 2013 00:00:00 GMT"},
+                   "trackinfo": [{"track_num": n, "title": t, "duration": d}
+                                 for n, (t, d) in enumerate(QUIET_COLLATERAL, 1)]}
+        items = [{"page_url": "/album/quiet-collateral", "title": "Quiet Collateral", "type": "album"}]
+        music = ('<ol data-client-items="%s"></ol><li><a href="/album/everything?from=x">'
+                 '<div class="art"></div><p class="title">\n  Everything\n  </p></a></li>') % html.escape(json.dumps(items))
+        return self.web({
+            "https://musicbrainz.org/ws/2/artist/b05fbb7e": {"relations": [
+                {"type": "soundcloud", "url": {"resource": "https://soundcloud.com/vxlprt"}},
+                {"type": "bandcamp", "url": {"resource": "https://vxlprt.bandcamp.com/"}}]},
+            "https://musicbrainz.org/ws/2/artist/": {"artists": [{"id": "b05fbb7e", "name": "vxlprt", "score": 100}]},
+            "https://vxlprt.bandcamp.com/music": music.encode(),
+            "https://vxlprt.bandcamp.com/album/quiet-collateral":
+                ('<div data-tralbum="%s"></div>' % html.escape(json.dumps(tralbum))).encode(),
+        })
+
+    def test_album_missing_from_musicbrainz_gets_its_date_and_track_count_from_bandcamp(self):
+        name = "VXLPRT - Quiet Collateral - 04 Classic Velvet Robbery.flac"
+        F.make_flac(self.work / "incoming" / name, 226.95, artist="Tera feat. NOVA", title="Velvet glitcH",
+                    album="Quiet Collateral", albumartist="VXLPRT", date="2013", tracknumber="4")
+        web = self.bandcamp_web()
+        final, log = self.run_pipeline(name)
+        meta = FLAC(final)
+        self.assertEqual([meta[k] for k in ("artist", "title", "date", "tracknumber", "tracktotal")],
+                         [["VXLPRT"], ["Classic Velvet Robbery"], ["2013-05-26"], ["4"], ["12"]])
+        self.assertIn("[bandcamp] Quiet Collateral (2013-05-26), track 4 of 12: date 2013 -> 2013-05-26, "
+                      "track total 12 (https://vxlprt.bandcamp.com/album/quiet-collateral)", log)
+        self.assertFalse(any("bandcamp.com/search" in u for u in web.urls))
+
+    def test_bandcamp_album_must_list_the_track_at_the_same_length(self):
+        web = self.bandcamp_web()
+        self.assertEqual(bot.bandcamp_release("VXLPRT", "Classic Velvet Robbery", "Quiet Collateral", 226.95),
+                         {"album": "Quiet Collateral", "date": "2013-05-26", "track": 4, "total": 12,
+                          "url": "https://vxlprt.bandcamp.com/album/quiet-collateral"})
+        for args in (("VXLPRT", "Classic Velvet Robbery", "Quiet Collateral", 240.0),   # another version
+                     ("VXLPRT", "Velvet glitcH", "Quiet Collateral", 226.95),            # not on the album
+                     ("VXLPRT", "Classic Velvet Robbery", "Early Work (2011-2014)", 226.95),   # album not on the site
+                     ("VXLPRT", "Classic Velvet Robbery", None, 226.95),                   # no album tag
+                     ("Someone Else", "Classic Velvet Robbery", "Quiet Collateral", 226.95)):
+            self.assertIsNone(bot.bandcamp_release(*args), args)
+        self.assertEqual(sum(u == "https://vxlprt.bandcamp.com/music" for u in web.urls), 1)
+
+    def test_bandcamp_only_adds_precision(self):
+        found = {"album": "A", "date": "2013-05-26", "track": 4, "total": 12, "url": "u"}
+        flac = F.make_flac(self.tmp / "a.flac", 10.0, date="2012", tracknumber="5", tracktotal="10")
+        log = []
+        bot.apply_bandcamp(flac, found, log)
+        meta = FLAC(flac)
+        self.assertEqual([meta[k] for k in ("date", "tracknumber", "tracktotal")], [["2012"], ["5"], ["10"]])
+        self.assertIn("kept date 2012 (Bandcamp: 2013-05-26)", log[0])
+
+        mp3 = F.make_mp3(self.tmp / "a.mp3", title="Song")
+        bot.apply_bandcamp(mp3, found, log)
+        meta = bot.MutagenFile(mp3, easy=True)
+        self.assertEqual((meta["date"], meta["tracknumber"]), (["2013-05-26"], ["4/12"]))
+
     def test_beets_fix_for_the_same_song_is_kept(self):
         F.make_flac(self.work / "incoming" / "Pink Lantern - Quietly Fading.flac", 382.0,
                     artist="pink lantern", title="Quietmly Fading")
@@ -425,6 +494,9 @@ class Pipeline(unittest.TestCase):
             ("Zima - Nochnaya smena.flac", "Зима", "Ночная смена", "Зима"),
             ("Hoshizora - Ame no Ato.flac", "ホシゾラ", "雨のあと", "ホシゾラ"),
             ("NOVA - Velvet glitcH.flac", "Tera feat. NOVA", "Velvet glitcH", "NOVA"),
+            # The album artist credits the tagged artist too
+            ("Remy Holloway - Wear Yourself Out.flac", "Calvin Brooks and The Pilots", "Wear Yourself Out",
+             "Remy Holloway with Calvin Brooks & The Pilots"),
             # Nothing confirms the filename artist
             ("Neonwave - Night Drive.mp3", "Somebody Else", "Night Drive", None),
             ("Peter Lindqvist  Marcus Bell - Go Go Go.flac", "Marcus Bell & Peter Lindqvist",
