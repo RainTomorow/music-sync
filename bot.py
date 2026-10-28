@@ -1242,6 +1242,12 @@ async def run_tagging_pipeline(work_dir: Path, original_filename: str | None = N
     albumartist = (saved_tags.get("albumartist") or [""])[0]
     known_titles = [original_tags["title"], fn.get("title")]
     known_artists = [original_tags["artist"], fn.get("artist"), None if is_unknown_artist(albumartist) else albumartist]
+    if matched_pass == "chroma_blind":
+        # An audio fingerprint match of a file without real tags: only the tags it had can
+        # contradict it. Its filename may be anything ("track.flac", "0EC45 Live Bell Tara Blom").
+        def meaningful(value):
+            return value if value and value.lower() not in generic_words else None
+        known_titles, known_artists = [meaningful(original_tags["title"])], [meaningful(original_tags["artist"])]
 
     processed_files = get_audio_files(out_dir)
     for final_file in processed_files:

@@ -113,9 +113,10 @@ class Pipeline(unittest.TestCase):
             setattr(bot, name, fake)
         self.pass_result = None
         self.pass_tags = {}  # what the beets match writes into the file
+        self.pass_only = None  # e.g. "chroma_blind": only that pass matches
 
     async def fake_pass(self, config_path, in_dir, verbose=False):
-        if self.pass_result is None:
+        if self.pass_result is None or (self.pass_only and f"config_{self.pass_only}." not in str(config_path)):
             return "", "", 1
         out_dir = self.work / "processed"
         for f in bot.get_audio_files(in_dir):
@@ -459,6 +460,28 @@ class Pipeline(unittest.TestCase):
         bot.apply_bandcamp(mp3, found, log)
         meta = bot.MutagenFile(mp3, easy=True)
         self.assertEqual((meta["date"], meta["tracknumber"]), (["2013-05-26"], ["4/12"]))
+
+    def test_fingerprint_match_of_an_untagged_file_ignores_its_filename(self):
+        for name, tags in (("track.flac", {}), ("0EC45 Live Bell Tara Blom.flac", {"title": "Track 01"})):
+            shutil.rmtree(self.work)
+            (self.work / "incoming").mkdir(parents=True)
+            (self.work / "processed").mkdir()
+            F.make_flac(self.work / "incoming" / name, 300.0, **tags)
+            self.web({})
+            self.pass_result, self.pass_only = ("", "", 0), "chroma_blind"
+            self.pass_tags = {"artist": "Owen Marsh", "title": "Midnight Rail", "album": "Steadyhand"}
+            final, log = self.run_pipeline(name, expect_pass="chroma_blind")
+            tags = read_tags(str(final))
+            self.assertEqual((tags["artist"], tags["title"]), ("Owen Marsh", "Midnight Rail"), name)
+            self.assertNotIn("[verify]", log)
+
+        # A file whose real tags contradict the fingerprint match keeps them.
+        shutil.rmtree(self.work)
+        (self.work / "incoming").mkdir(parents=True)
+        (self.work / "processed").mkdir()
+        F.make_flac(self.work / "incoming" / "a.flac", 300.0, artist="Unknown", title="Delia")
+        _final, log = self.run_pipeline("a.flac", expect_pass="kept_tags")
+        self.assertIn("[verify] rejected chroma_blind match 'Owen Marsh - Midnight Rail'", log)
 
     def test_beets_fix_for_the_same_song_is_kept(self):
         F.make_flac(self.work / "incoming" / "Pink Lantern - Quietly Fading.flac", 382.0,
