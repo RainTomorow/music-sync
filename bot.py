@@ -764,13 +764,14 @@ def apply_bandcamp(path: Path, found: dict, log_lines: list):
     elif found["date"] and date != found["date"]:
         kept.append(f"kept date {date} (Bandcamp: {found['date']})")
     number, _, total = (meta.get("tracknumber") or [""])[0].partition("/")
-    number, total = number.strip().lstrip("0"), total.strip()
+    number, total = number.strip().lstrip("0"), total.strip().lstrip("0")
     if found["track"] and number in ("", str(found["track"])):
         if path.suffix.lower() in (".flac", ".ogg", ".oga", ".opus"):  # Vorbis comments: TRACKTOTAL
             if not number:
                 meta["tracknumber"] = str(found["track"])
                 added.append(f"track {found['track']}")
-            if not (total or meta.get("tracktotal") or meta.get("totaltracks")):
+            totals = [v for k in ("tracktotal", "totaltracks") for v in meta.get(k) or [] if v.strip().lstrip("0")]
+            if not (total or totals):
                 meta["tracktotal"] = str(found["total"])
                 added.append(f"track total {found['total']}")
         elif not total:
@@ -1390,7 +1391,8 @@ async def run_tagging_pipeline(work_dir: Path, original_filename: str | None = N
         fresh_meta = MutagenFile(final_file, easy=True)
         if fresh_meta:
             modified = False
-            for bad_key in ["date", "tracknumber", "discnumber"]:
+            # beets writes 0 for unknown numbers (TRACKTOTAL/TOTALTRACKS on FLAC too)
+            for bad_key in ["date", "tracknumber", "discnumber", "tracktotal", "totaltracks"]:
                 if fresh_meta.get(bad_key, [""])[0] in ["0000", "0", "0/0", "0000-00-00", ""]:
                     fresh_meta.pop(bad_key, None)
                     modified = True

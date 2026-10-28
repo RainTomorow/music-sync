@@ -413,6 +413,26 @@ class Pipeline(unittest.TestCase):
                       "track total 12 (https://vxlprt.bandcamp.com/album/quiet-collateral)", log)
         self.assertFalse(any("bandcamp.com/search" in u for u in web.urls))
 
+    def test_beets_zero_track_totals_are_dropped_and_bandcamp_fills_them(self):
+        name = "VXLPRT - Quiet Collateral - 04 Classic Velvet Robbery.flac"
+        F.make_flac(self.work / "incoming" / name, 226.95, artist="VXLPRT", title="Classic Velvet Robbery",
+                    album="Quiet Collateral", albumartist="VXLPRT", date="2013", tracknumber="4")
+        self.bandcamp_web()
+        self.pass_result = ("", "", 0)
+        self.pass_tags = {"tracktotal": "0", "totaltracks": "0"}  # what a beets singleton match writes
+        final, _log = self.run_pipeline(name, expect_pass="hybrid")
+        meta = FLAC(final)
+        self.assertEqual((meta.get("tracktotal"), meta.get("totaltracks")), (["12"], None))
+
+        self.web({})
+        shutil.rmtree(self.work)
+        (self.work / "incoming").mkdir(parents=True)
+        (self.work / "processed").mkdir()
+        F.make_flac(self.work / "incoming" / "a.flac", 200, artist="Band", title="Track")
+        final, _log = self.run_pipeline("a.flac", expect_pass="hybrid")
+        meta = FLAC(final)
+        self.assertEqual((meta.get("tracktotal"), meta.get("totaltracks")), (None, None))
+
     def test_bandcamp_album_must_list_the_track_at_the_same_length(self):
         web = self.bandcamp_web()
         self.assertEqual(bot.bandcamp_release("VXLPRT", "Classic Velvet Robbery", "Quiet Collateral", 226.95),
