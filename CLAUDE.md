@@ -65,6 +65,7 @@ tmux attach -t webapp
 - **Language**: Kotlin
 - **UI**: Jetpack Compose, Material 3
 - **Networking/SFTP**: SSHJ (`net.schmizz.sshj`) + BouncyCastle
+- **Auth**: app-generated Ed25519 key (`PiConnection.kt`, seed in no-backup storage) + host key pinned after the user confirms its fingerprint in `SettingsScreen.kt`. Pi address/port/user are settings; no passwords.
 - **Storage**: Storage Access Framework (SAF / `DocumentFile`) for SD cards, standard `java.io.File` for internal storage.
 - **Git Repository**: `android-app/` has its own Git remote (`origin main` pointing to `https://github.com/RainTomorow/music-sync-app.git`).
 - **CI/CD**: GitHub Actions automatically builds the debug APK on every push to `main`.
